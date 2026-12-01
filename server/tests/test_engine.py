@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import date, datetime, timedelta
 
 from conftest import login
@@ -971,6 +972,8 @@ def test_price_alert_keeps_quiet_until_the_price_is_reached(env):
     assert engine.vacation(s, "ru", day, full=False, sent=dict(items))[0] == []  # said once, the same price again is not news
     engine.tracked = OnePrice(1700)
     assert "≈1700€" in engine.vacation(s, "ru", day, full=False, sent=dict(items))[0][0]  # a further drop is
+    engine.tracked = OnePrice(1950)
+    assert engine.vacation(s, "ru", day, full=False, sent={items[0][0]: 1700.0})[0] == []  # dearer again, though under the price: no news
 
 
 def test_suggested_hotel_can_be_tracked_with_a_button(env, monkeypatch):
@@ -1341,3 +1344,57 @@ def test_a_tripadvisor_link_teaches_the_town(tmp_path):
         con.execute("DELETE FROM hotel_map WHERE url LIKE '%booking%'")
     m = tracked.resolve("https://www.booking.com/hotel/it/croce-di-malta-lignano-sabbiadoro.html")
     assert (m.status, m.key) == ("found", "g194796-d1450416")  # the town learned from the link of its neighbour
+
+
+def test_kiwi_refusal_is_not_asked_again_and_keeps_the_last_answer(tmp_path, monkeypatch):
+    import httpx
+
+    from weekends.db import Database
+    from weekends.engine import kiwi as k
+    kiwi = k.Kiwi(Database(str(tmp_path / "k.sqlite")))
+    answer = {"itineraries": []}
+    monkeypatch.setattr(k.Kiwi, "_post", lambda self, args: answer)
+    kiwi.search("IT", flyFrom="BTS", flyTo="IT", departureDate="11/12/2026")
+    with kiwi.db.tx() as con:
+        con.execute("UPDATE kiwi_cache SET fetched_at = fetched_at - 30 * 3600")  # a day old: no longer fresh
+    tries = []
+
+    def refuse(self, args):
+        tries.append(1)
+        request = httpx.Request("POST", k.ENDPOINT)
+        raise httpx.HTTPStatusError("refused", request=request, response=httpx.Response(403, request=request))
+
+    monkeypatch.setattr(k.Kiwi, "_post", refuse)
+    monkeypatch.setattr(k.time, "sleep", lambda s: None)
+    assert kiwi.search("IT", flyFrom="BTS", flyTo="IT", departureDate="11/12/2026") == [] and kiwi.failed == 1  # the old answer, empty here
+    assert kiwi.search("IT", flyFrom="BTS", flyTo="FR", departureDate="11/12/2026") == [] and len(tries) == 1  # refused once, then not asked
+    with kiwi.db.tx() as con:
+        assert con.execute("SELECT MAX(fetched_at) FROM kiwi_cache").fetchone()[0] < time.time() - 29 * 3600  # the old answer kept its age
+
+
+def test_ryanair_stands_in_when_kiwi_gives_no_answer(env, monkeypatch):
+    from weekends.engine import ryanair as ry
+    client, tg, app = env
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    asked = []
+    fri = itin("2026-12-11T18:50", "2026-12-14T19:35", price=43.58, dest="MXP", country="IT", ret_depart="2026-12-14T17:45")
+    fri = Itinerary(**{**fri.__dict__, "airline": "Ryanair", "url": "https://www.ryanair.com/gb/en/trip/flights/select?x=1"})
+    morning = Itinerary(**{**fri.__dict__, "dest": "TIA", "country": "AL", "depart": datetime(2026, 12, 12, 7, 0)})
+
+    def trips(self, origin, out_from, out_to, back_from, back_to, nights=None, dest=None):
+        asked.append((out_from, out_to, dest))
+        return [fri, morning]
+
+    monkeypatch.setattr(ry.Ryanair, "round_trips", trips)
+    found = engine._search("IT", flyFrom="BTS", flyTo="IT", departureDate="02/12/2026", departureDateTo="30/12/2026", nights_in_dst_from=1,
+                           nights_in_dst_to=4, fly_days="4,5,6", ret_fly_days="0,1", adults=2, children=1, infants=1)
+    assert [it.dest for it in found] == ["MXP"]  # Italy only, and the Friday flight
+    assert found[0].price == round(43.58 * 3 + 50, 2)  # a seat for each of three, the infant's fee both ways
+    assert len(asked) == 5 and asked[0][:2] == (date(2026, 12, 2), date(2026, 12, 8))  # four weeks asked week by week
+    from weekends.engine.ryanair import _parse
+    sample = {"outbound": {"departureAirport": {"iataCode": "BTS"}, "arrivalAirport": {"iataCode": "TIA", "city": {"name": "Tirana", "countryCode": "al"}},
+                           "departureDate": "2026-12-12T17:25:00", "arrivalDate": "2026-12-12T19:05:00", "flightNumber": "FR3637"},
+              "inbound": {"departureDate": "2026-12-14T09:45:00", "arrivalDate": "2026-12-14T11:25:00", "flightNumber": "FR3638"},
+              "summary": {"price": {"value": 29.98}}}
+    it = _parse(sample)
+    assert (it.dest, it.country, it.price, it.flights) == ("TIA", "AL", 29.98, "FR3637/FR3638") and "originIata=BTS" in it.url

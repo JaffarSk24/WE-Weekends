@@ -37,6 +37,7 @@ from .places import Exclusions
 from .rail import Rail
 from .rail import estimate as rail_estimate
 from .road import Road, km_between
+from .ryanair import Ryanair, party_price
 from .score import Candidate, evaluate, score
 from .stayforlong import ALL_INCLUSIVE, Offer, Stayforlong
 from .store import Store
@@ -203,6 +204,7 @@ class Engine:
         self.db = db
         self.tg = tg
         self.kiwi = Kiwi(db)
+        self.ryanair = Ryanair(db)
         self.sfl = Stayforlong(db)
         self.hotels = Hotels(db, self.sfl)
         self.weather = WeatherSource(db)
@@ -243,6 +245,7 @@ class Engine:
             self.stays.clear()
             self.holiday.clear()
             self.kiwi.purge()
+            self.ryanair.purge()
         need: dict[tuple[str, str], dict] = {}
         for _, _, s in users:
             countries = allowed_countries(s)
@@ -263,6 +266,57 @@ class Engine:
             self._search_pair(pair[0], pair[1], n, today)
             self.searched[pair] = n
 
+    def _search(self, country: str = "", **args) -> list[Itinerary]:
+        """Direct flights from Kiwi; when Kiwi gives no answer at all (it
+        refused or failed), the same search on Ryanair's fare finder, which
+        knows only its own flights but keeps the digest going. Kiwi's last
+        answer to the same search, if there is one, comes first."""
+        failed = getattr(self.kiwi, "failed", 0)
+        found = self.kiwi.search(country, **args)
+        if found or getattr(self.kiwi, "failed", 0) == failed or not hasattr(self, "ryanair"):
+            return found
+        return self._ryanair_search(country, args)
+
+    def _ryanair_search(self, country: str, args: dict) -> list[Itinerary]:
+        origin, to = str(args.get("flyFrom", "")), str(args.get("flyTo", ""))
+        if len(origin) != 3:
+            return []
+        day = lambda key: datetime.strptime(args[key], "%d/%m/%Y").date()  # noqa: E731
+        out_from = day("departureDate")
+        out_to = day("departureDateTo") if args.get("departureDateTo") else out_from
+        nights = (int(args["nights_in_dst_from"]), int(args["nights_in_dst_to"])) if args.get("nights_in_dst_from") is not None else None
+        if args.get("returnDate"):
+            back_from, back_to = day("returnDate"), day("returnDateTo") if args.get("returnDateTo") else day("returnDate")
+        else:
+            back_from, back_to = out_from + timedelta(days=(nights or (1, 1))[0]), out_to + timedelta(days=(nights or (7, 7))[1])
+        dest = to if len(to) == 3 else None
+        found: list[Itinerary] = []
+        # the finder gives the cheapest trip per place in a window: a long window is asked week by week, or one weekend would stand for all
+        step = timedelta(days=7)
+        start = out_from
+        while start <= out_to:
+            end = min(out_to, start + step - timedelta(days=1))
+            found += self.ryanair.round_trips(origin, start, end, max(back_from, start), min(back_to, end + timedelta(days=(nights or (7, 7))[1])),
+                                              nights, dest)
+            start += step
+            if len(found) > 400 or (start - out_from).days > 190:
+                break
+        adults, children, infants = int(args.get("adults", 1)), int(args.get("children", 0)), int(args.get("infants", 0))
+        out = []
+        for it in {it.key: it for it in found}.values():  # neighbouring windows may bring the same trip
+            if len(to) == 2 and it.country != to.upper():
+                continue
+            if args.get("dtime_to") is not None and it.depart.hour > int(args["dtime_to"]):
+                continue
+            if args.get("ret_dtime_from") is not None and it.ret_depart.hour < int(args["ret_dtime_from"]):
+                continue
+            if args.get("fly_days") and (it.depart.weekday() + 1) % 7 not in {int(x) for x in str(args["fly_days"]).split(",")}:
+                continue  # Kiwi counts days from Sunday = 0
+            if args.get("ret_fly_days") and (it.ret_depart.weekday() + 1) % 7 not in {int(x) for x in str(args["ret_fly_days"]).split(",")}:
+                continue
+            out.append(Itinerary(**{**it.__dict__, "country": country or it.country, "price": party_price(it.price, adults, children, infants)}))
+        return out
+
     def _add(self, items: list[Itinerary]) -> None:
         for it in items:
             known = self.pool[it.origin].get(it.key)
@@ -274,7 +328,7 @@ class Engine:
         cities = self.store.route_cities(origin, country)
         failed_before = getattr(self.kiwi, "failed", 0)
         if cities is None:
-            found = self.kiwi.search(country, flyFrom=origin, flyTo=country, departureDate=kdate(today + timedelta(days=1)),
+            found = self._search(country, flyFrom=origin, flyTo=country, departureDate=kdate(today + timedelta(days=1)),
                                      departureDateTo=kdate(today + timedelta(days=180)), nights_in_dst_from=1, nights_in_dst_to=7,
                                      one_for_city=True)
             cities = len({it.dest for it in found})
@@ -287,12 +341,12 @@ class Engine:
         window = {"flyFrom": origin, "flyTo": country, "departureDate": kdate(today + timedelta(days=2)),
                   "departureDateTo": kdate(today + timedelta(days=min(180, n["horizon"])))}
         weekend = {"nights_in_dst_from": 1, "nights_in_dst_to": 4, "fly_days": "4,5,6", "ret_fly_days": "0,1"}
-        self._add(self.kiwi.search(country, **window, **bags, **weekend))
-        self._add(self.kiwi.search(country, **window, **bags, **weekend, one_for_city=True))
-        self._add(self.kiwi.search(country, **window, **bags, nights_in_dst_from=n["nmin"], nights_in_dst_to=n["nmax"], one_for_city=True))
+        self._add(self._search(country, **window, **bags, **weekend))
+        self._add(self._search(country, **window, **bags, **weekend, one_for_city=True))
+        self._add(self._search(country, **window, **bags, nights_in_dst_from=n["nmin"], nights_in_dst_to=n["nmax"], one_for_city=True))
         for a, b in sorted(n["school"]):
             start = max(a - timedelta(days=3), today + timedelta(days=2))
-            self._add(self.kiwi.search(country, flyFrom=origin, flyTo=country, departureDate=kdate(start), departureDateTo=kdate(b),
+            self._add(self._search(country, flyFrom=origin, flyTo=country, departureDate=kdate(start), departureDateTo=kdate(b),
                                        nights_in_dst_from=2, nights_in_dst_to=6, one_for_city=True, **bags))
 
     # -------------------------------------------------------------- digests
@@ -308,6 +362,9 @@ class Engine:
         return out
 
     def _family_price(self, it: Itinerary, s: dict) -> float | None:
+        if it.url.startswith("https://www.ryanair.com/"):
+            adults, children, infants, _ = party_of(s, "family")
+            return party_price(it.price, adults, children, infants)  # a child pays a seat as an adult, an infant a fee
         if it.mode == "car":
             return it.price  # the car costs the same whoever sits in it
         if it.mode == "train":
@@ -317,7 +374,7 @@ class Engine:
                                        grown(adults, ages), ages)
             return round(go.price + back.price, 2) if go and back else None
         adults, children, infants, _ = party_of(s, "family")
-        found = self.kiwi.search(it.country, flyFrom=it.origin, flyTo=it.dest, departureDate=kdate(it.depart.date()),
+        found = self._search(it.country, flyFrom=it.origin, flyTo=it.dest, departureDate=kdate(it.depart.date()),
                                  returnDate=kdate(it.ret_depart.date()), adults=adults, children=children, infants=infants,
                                  adults_hand_bags=[0] * adults, adults_hold_bags=[0] * adults,
                                  children_hand_bags=[0] * children or None, children_hold_bags=[0] * children or None)
@@ -431,7 +488,7 @@ class Engine:
         found: dict[str, Itinerary] = {}
         for origin in s["profile"]["origins"]:
             for times in ({}, {"dtime_to": 11}, {"ret_dtime_from": 16}):
-                for f in self.kiwi.search(country.upper(), flyFrom=origin, flyTo=airport, departureDate=kdate(start), returnDate=kdate(end),
+                for f in self._search(country.upper(), flyFrom=origin, flyTo=airport, departureDate=kdate(start), returnDate=kdate(end),
                                           adults=adults, children=children, infants=infants,
                                           adults_hand_bags=[0] * adults, adults_hold_bags=[0] * adults, **times):
                     if f.dest == airport:
@@ -454,7 +511,7 @@ class Engine:
         nights = (end - start).days
         found: dict[str, Itinerary] = {}
         for origin in s["profile"]["origins"]:
-            for f in self.kiwi.search(country.upper(), flyFrom=origin, flyTo=airport,
+            for f in self._search(country.upper(), flyFrom=origin, flyTo=airport,
                                       departureDate=kdate(start - timedelta(days=SHIFT_DAYS)), departureDateTo=kdate(start + timedelta(days=SHIFT_DAYS)),
                                       returnDate=kdate(end - timedelta(days=SHIFT_DAYS)), returnDateTo=kdate(end + timedelta(days=SHIFT_DAYS)),
                                       nights_in_dst_from=max(1, nights - 2), nights_in_dst_to=nights + 2,
@@ -679,7 +736,7 @@ class Engine:
         for origin in s["profile"]["origins"]:
             for country, to in targets:
                 for times in ({}, {"dtime_to": 11, "ret_dtime_from": 16}):
-                    for f in self.kiwi.search(country, flyFrom=origin, flyTo=to, departureDate=kdate(first), departureDateTo=kdate(last - timedelta(days=nights)),
+                    for f in self._search(country, flyFrom=origin, flyTo=to, departureDate=kdate(first), departureDateTo=kdate(last - timedelta(days=nights)),
                                               nights_in_dst_from=nights - 1, nights_in_dst_to=nights + 1, adults=adults, children=children, infants=infants,
                                               adults_hand_bags=[0] * adults, adults_hold_bags=[0] * adults, **times):
                         ci, co = stay_dates(f)
@@ -886,8 +943,9 @@ class Engine:
                 alert = (v.get("price_alerts") or {}).get(m.url)
                 if not full:
                     moved = prev is None or abs(total - prev) >= prev * 0.03
-                    if alert and (total > alert or (prev is not None and prev <= alert and not moved)):
-                        continue  # over the wanted price, or under it as already said
+                    news = prev is None or prev > alert or total <= prev * 0.97 if alert else False
+                    if alert and (total > alert or not news):
+                        continue  # over the wanted price; or under it as already said, or dearer than last said
                     if not alert and not moved:
                         continue
                 sent_items.append((key, float(total)))
@@ -923,7 +981,7 @@ class Engine:
             for origin in s["profile"]["origins"] if transport == "air" else []:  # other direct flights: by air only
                 for country in v["countries"]:
                     for times in ({}, {"dtime_to": 11, "ret_dtime_from": 16}, {"dtime_to": 6, "ret_dtime_from": 16}):  # one per city: the cheapest, the well-timed, the night ones
-                        flights += self.kiwi.search(country, flyFrom=origin, flyTo=country, departureDate=kdate(start), returnDate=kdate(end),
+                        flights += self._search(country, flyFrom=origin, flyTo=country, departureDate=kdate(start), returnDate=kdate(end),
                                                     adults=adults, children=children, infants=infants, one_for_city=True,
                                                     adults_hand_bags=[0] * adults, adults_hold_bags=[0] * adults, **times)
             flights = [f for f in flights if not ex.destination(f.dest, city_name(f.dest, f.city, "en"))]

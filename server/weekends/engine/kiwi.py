@@ -19,6 +19,7 @@ log = logging.getLogger("weekends.kiwi")
 
 ENDPOINT = "https://mcp.kiwi.com"
 MIN_INTERVAL = 1.0  # seconds between requests
+BLOCK_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ class Kiwi:
         self._last = 0.0
         self.calls = 0
         self.failed = 0  # searches that got no answer at all, as opposed to an empty one
+        self.blocked_until = 0.0  # after a refusal, no live searches until then
         with db.tx() as con:
             con.execute("CREATE TABLE IF NOT EXISTS kiwi_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL)")
 
@@ -132,19 +134,34 @@ class Kiwi:
             row = con.execute("SELECT body, fetched_at FROM kiwi_cache WHERE key = ?", (key,)).fetchone()
         if row and now - row["fetched_at"] < self.ttl:
             data = json.loads(row["body"])
+        elif now < self.blocked_until:
+            self.failed += 1
+            if not row:
+                return []
+            data = json.loads(row["body"])  # refused: the last answer to the same search beats none
         else:
+            data = None
             for attempt in range(3):
                 try:
                     data = self._post(args)
                     break
+                except httpx.HTTPStatusError as exc:
+                    log.warning("kiwi attempt %d refused: %s", attempt + 1, exc.response.status_code)
+                    if exc.response.status_code in (401, 403, 429):  # refused, not broken: no use asking again soon
+                        self.blocked_until = now + BLOCK_SECONDS
+                        break
+                    time.sleep(5 * (attempt + 1))
                 except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
                     log.warning("kiwi attempt %d failed: %s", attempt + 1, type(exc).__name__)
                     time.sleep(5 * (attempt + 1))
-            else:
+            if data is None:
                 self.failed += 1
-                return []
-            with self.db.tx() as con:
-                con.execute("INSERT OR REPLACE INTO kiwi_cache (key, body, fetched_at) VALUES (?, ?, ?)", (key, json.dumps(data), now))
+                if not row:
+                    return []
+                data = json.loads(row["body"])  # kept with its old date, so it is not taken for a fresh answer
+            else:
+                with self.db.tx() as con:
+                    con.execute("INSERT OR REPLACE INTO kiwi_cache (key, body, fetched_at) VALUES (?, ?, ?)", (key, json.dumps(data), now))
         found = []
         for item in data.get("itineraries", []):
             it = parse(item)
@@ -154,7 +171,7 @@ class Kiwi:
                 found.append(it)
         return found
 
-    def purge(self, older_than_days: int = 3) -> None:
+    def purge(self, older_than_days: int = 7) -> None:
         with self.db.tx() as con:
             con.execute("DELETE FROM kiwi_cache WHERE fetched_at < ?", (int(time.time()) - older_than_days * 86400,))
 

@@ -58,6 +58,16 @@ def no_stayforlong(monkeypatch):
     from weekends.engine import run
     monkeypatch.setattr(run, "Stayforlong", NoStayforlong)
     monkeypatch.setattr(Hotels, "_xotelo", lambda self, q, location: None)
+    from weekends.engine.kiwi import Kiwi
+    from weekends.engine.ryanair import Ryanair
+
+    def no_flights(self, args):  # as Kiwi refuses: no retries, the engine turns to the next source
+        import httpx
+        request = httpx.Request("POST", "https://mcp.kiwi.com")
+        raise httpx.HTTPStatusError("refused", request=request, response=httpx.Response(403, request=request))
+
+    monkeypatch.setattr(Kiwi, "_post", no_flights)
+    monkeypatch.setattr(Ryanair, "round_trips", lambda self, *a, **kw: [])
 
 
 @pytest.fixture
