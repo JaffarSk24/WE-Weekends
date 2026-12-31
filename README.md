@@ -13,7 +13,7 @@
   <img src="docs/screenshots/landing.jpg" width="820" alt="WE Weekends landing page">
 </p>
 
-You tell WE Weekends where you fly from, where you would like to go, how much you want to spend and when you are free. Every day it looks through direct flights from your airports, checks your workdays, public and school holidays, entry rules for your passport, the weather and the price of a stay, scores every option by your own rules and sends the few best ones to Telegram. You change the settings any time on the website, signing in through the same bot.
+You tell WE Weekends where you fly from, where you would like to go, how much you want to spend and when you are free. Every day it looks through direct flights from your airports, checks your workdays, public and school holidays, entry rules for your passport, the weather and the price of a stay, scores every option by your own rules and sends the few best ones to Telegram. You change the settings any time on the website, signing in through the same bot. One button on the first tab stops the search and the messages, and starts them again.
 
 **Recommendations only.** WE Weekends sells and books nothing. You book directly with airlines and hotels yourself. We are not a travel agency and take no commissions: partner parameters are stripped from every link. Prices come from public sources and may change before you book.
 

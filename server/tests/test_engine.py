@@ -1398,3 +1398,85 @@ def test_ryanair_stands_in_when_kiwi_gives_no_answer(env, monkeypatch):
               "summary": {"price": {"value": 29.98}}}
     it = _parse(sample)
     assert (it.dest, it.country, it.price, it.flights) == ("TIA", "AL", 29.98, "FR3637/FR3638") and "originIata=BTS" in it.url
+
+
+def test_a_stopped_search_asks_nothing_and_sends_nothing(env):
+    from weekends.engine import run
+    client, tg, app = env
+    head = {"Authorization": f"Bearer {login(client, app, tg, 42)}"}
+    s = client.get("/v1/me", headers=head).json()["settings"]
+    s["digest"]["hour"] = 9
+    client.put("/v1/settings", json={"version": 0, "lang": "ru", "settings": s}, headers=head)
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    asked = []
+    engine._search_pair = lambda *a: asked.append(a)
+    engine.build = lambda chat_id, lang, s, today, first: ([("text", None)], [("solo:k", 40.0)])
+    now = datetime(2026, 11, 11, 10, 0, tzinfo=run.TZ)
+    stale = engine.users()
+    assert client.post("/v1/pause", json={"paused": True}, headers=head).json() == {"paused": True}
+    before = len(tg.sent)
+    engine.tick(now)
+    assert engine.users() == [] and asked == [] and len(tg.sent) == before
+    # stopped while a run was already going: the rest of it is dropped
+    engine.users = lambda: stale
+    engine.tick(now)
+    assert asked == [] and len(tg.sent) == before and not engine.store.digest_sent(42, "2026-11-11")
+    assert engine.send_digest(42, "ru", s, now.date(), first=False) == 0 and len(tg.sent) == before
+
+
+def test_a_resumed_search_waits_for_the_next_hour(env):
+    from weekends.engine import run
+    client, tg, app = env
+    head = {"Authorization": f"Bearer {login(client, app, tg, 42)}"}
+    s = client.get("/v1/me", headers=head).json()["settings"]
+    s["digest"]["hour"] = 9
+    client.put("/v1/settings", json={"version": 0, "lang": "ru", "settings": s}, headers=head)
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    engine.ensure_searches = lambda users, today: None
+    engine.build = lambda chat_id, lang, s, today, first: ([("text", None)], [("solo:k", 40.0)])
+    users = app.state.bot.users
+    users.set_paused(42, True)
+    users.set_paused(42, False, now=datetime(2026, 11, 11, 15, 0, tzinfo=run.TZ))
+    before = len(tg.sent)
+    engine.tick(datetime(2026, 11, 11, 15, 5, tzinfo=run.TZ))
+    assert len(tg.sent) == before  # today's hour passed while stopped
+    engine.tick(datetime(2026, 11, 12, 9, 0, tzinfo=run.TZ))
+    assert len(tg.sent) > before
+    # resumed before the hour: the same day's digest comes as usual
+    users.set_paused(42, True)
+    users.set_paused(42, False, now=datetime(2026, 11, 13, 7, 0, tzinfo=run.TZ))
+    before = len(tg.sent)
+    engine.tick(datetime(2026, 11, 13, 9, 0, tzinfo=run.TZ))
+    assert len(tg.sent) > before
+
+
+def test_a_letter_without_a_price_is_no_package_offer(env):
+    from datetime import UTC
+
+    from weekends.engine.wow import Deal
+    client, tg, app = env
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    at = datetime(2026, 11, 10, tzinfo=UTC)
+    deals = [Deal("a", "Two agencies merge", None, "Satur", "https://www.satur.sk/", at), Deal("b", "A week in Egypt", 399, "Satur", "https://www.satur.sk/", at)]
+    engine.wow.deals = lambda: deals
+    s = settings(blocks__weekends__enabled=False, blocks__diamonds__enabled=False)
+    messages, sent = engine.build(42, "en", s, date(2026, 11, 11), first=True)
+    assert len(messages) == 1 and "A week in Egypt · from 399€" in messages[0][0] and "merge" not in messages[0][0]
+    assert sent == [("wow:b", 399.0)]
+
+
+def test_no_flights_is_said_with_care_while_kiwi_refuses(env):
+    client, tg, app = env
+    login(client, app, tg, 42)
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    engine._search = lambda *a, **k: []
+    trip = {"id": "t1", "name": "", "start": "2027-06-01", "end": "2027-06-08", "transport": "air", "party": "solo", "countries": ["TR"], "hotels": []}
+    s = json.loads(UserSettings.model_validate({"blocks": {"vacation": {"enabled": True, "trips": [trip]}}}).model_dump_json())
+    text = lambda: engine.vacation(s, "en", date(2026, 11, 11))[0][0]  # noqa: E731
+    assert text().endswith("no direct flights on these dates yet")
+    engine.kiwi.refused = True
+    assert text().endswith("(only Ryanair flights are visible for now)")
+    engine.build = lambda *a: ([("text", None)], [])
+    engine.send_digest(42, "en", s, date(2026, 11, 11), first=False)
+    head = next(m for m in tg.sent if "WE Weekends ·" in str(m))
+    assert "Ryanair and hotel prices" in str(head)

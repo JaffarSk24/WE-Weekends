@@ -236,6 +236,14 @@ class Engine:
             out.append((int(row["chat_id"]), row["lang"], s))
         return out
 
+    def _stopped(self, chat_id: int, gone: bool = False) -> bool:
+        """Whether the user stopped the search. Asked again on the way: a run
+        lasts minutes, and the stop has to hold from the moment it is pressed.
+        With gone, an account deleted meanwhile counts too."""
+        with self.db.tx() as con:
+            row = con.execute("SELECT paused FROM users WHERE chat_id = ?", (chat_id,)).fetchone()
+        return gone if row is None else bool(row["paused"])
+
     # ------------------------------------------------------------- searches
     def ensure_searches(self, users: list[tuple[int, str, dict]], today: date) -> None:
         if self.pool_day != today:
@@ -247,7 +255,8 @@ class Engine:
             self.kiwi.purge()
             self.ryanair.purge()
         need: dict[tuple[str, str], dict] = {}
-        for _, _, s in users:
+        who: dict[tuple[str, str], set[int]] = defaultdict(set)
+        for chat_id, _, s in users:
             countries = allowed_countries(s)
             cal = UserCalendar(s)
             family = s["budgets"]["family"]["enabled"]
@@ -259,10 +268,13 @@ class Engine:
                     n["nmin"] = min(n["nmin"], s["trip"]["nights_min"])
                     n["nmax"] = max(n["nmax"], s["trip"]["nights_max"])
                     n["school"].update(school[:4])
+                    who[(origin, country)].add(chat_id)
         for pair, n in sorted(need.items()):
             done = self.searched.get(pair)
             if done and done["horizon"] >= n["horizon"] and done["nmin"] <= n["nmin"] and done["nmax"] >= n["nmax"] and done["school"] >= n["school"]:
                 continue  # searched today at least this widely; a new user who needs more gets a wider search
+            if all(self._stopped(chat_id) for chat_id in who[pair]):
+                continue  # everyone who needed it has stopped the search meanwhile
             self._search_pair(pair[0], pair[1], n, today)
             self.searched[pair] = n
 
@@ -276,6 +288,11 @@ class Engine:
         if found or getattr(self.kiwi, "failed", 0) == failed or not hasattr(self, "ryanair"):
             return found
         return self._ryanair_search(country, args)
+
+    def _only_ryanair(self, t: dict) -> str:
+        """Said after "no direct flights" while Kiwi refuses: then only
+        Ryanair was asked, and other airlines may well fly there."""
+        return t["ryanair_only"] if getattr(self.kiwi, "refused", False) else ""
 
     def _ryanair_search(self, country: str, args: dict) -> list[Itinerary]:
         origin, to = str(args.get("flyFrom", "")), str(args.get("flyTo", ""))
@@ -559,7 +576,7 @@ class Engine:
                                                      o=dg.e(f"{cheaper.depart:%H:%M}"), r=dg.e(f"{cheaper.ret_depart:%H:%M}"), p=round(cheaper.price)))
             lines.append(t["vac_total"].format(t=round(hotel_total + f.price)))
         else:
-            lines.append(t["vac_no_direct"].format(dest=dg.e(airport)))
+            lines.append(t["vac_no_direct"].format(dest=dg.e(airport)) + self._only_ryanair(t))
         if f is None or holiday_loss(f) >= 6:
             if price_of is None:
                 def price_of(ci: date, co: date) -> int | None:
@@ -897,7 +914,7 @@ class Engine:
                                         chat_id, full)
                 if best is None:
                     if full:
-                        blocks.append(f"🌴 <b>{dg.e(v.get('name') or t['vacation'])}</b>\n{dg.e(period)}\n{dg.e(t['vac_flex_none'])}")
+                        blocks.append(f"🌴 <b>{dg.e(v.get('name') or t['vacation'])}</b>\n{dg.e(period)}\n{dg.e(t['vac_flex_none'] + self._only_ryanair(t))}")
                     continue
                 start, end = best
             if start <= today:
@@ -996,8 +1013,8 @@ class Engine:
                 url = f.url if f.url.startswith("https://") else "https://www.kiwi.com/"
                 lines.append(f'{dg.flag(f.country)} <a href="{dg.e(url)}">{dg.e(name)}</a> {dg.e(f.dest)}, {dg.e(f.airlines)}: '
                              f"{dg.e(dg.when(lang, f.depart))} / {dg.e(dg.when(lang, f.ret_depart))} · <b>{round(f.price)}€</b>")
-            if v["countries"] and not flights and transport == "air":
-                lines.append(t["vac_no_flights"])
+            if v["countries"] and not flights and transport == "air" and not matches:  # with hotels each one has said it already
+                lines.append(t["vac_no_flights"] + self._only_ryanair(t))
             blocks.append("\n".join(lines))
             if v["suggest"]["enabled"]:  # a message of its own, it is long with the flights
                 shown: list[tuple[str, str]] = []
@@ -1047,15 +1064,14 @@ class Engine:
                 sent_items.append((f"{c.mode}:{c.it.key}", c.it.price))
         if "wow" in due:
             cap = s["blocks"]["wow"]["max_per_person_night"] * 7
-            deals = [d for d in self.wow.deals() if f"wow:{d.id}" not in sent_before and (d.price is None or d.price <= cap)][:4]
+            deals = [d for d in self.wow.deals() if f"wow:{d.id}" not in sent_before and d.price is not None and d.price <= cap][:4]  # a letter without a price is news, not an offer
             if deals:
                 lines = [f"<b>━ {dg.e(t['wow'])}</b>"]
                 for d in deals:
-                    price = f" · {t['from']} {d.price}€" if d.price else ""
-                    lines.append(f'🔥 <a href="{dg.e(d.url)}">{dg.e(d.agency)}</a>: {dg.e(d.title)}{price}')
-                    sent_items.append((f"wow:{d.id}", float(d.price or 0)))
+                    lines.append(f'🔥 <a href="{dg.e(d.url)}">{dg.e(d.agency)}</a>: {dg.e(d.title)} · {t["from"]} {d.price}€')
+                    sent_items.append((f"wow:{d.id}", float(d.price)))
                 messages += [(part, None) for part in dg.pieces("\n\n".join(lines))]
-        if s["blocks"]["vacation"]["enabled"]:
+        if s["blocks"]["vacation"]["enabled"] and not self._stopped(chat_id):
             # the full block on its day, otherwise only hotel price changes
             blocks, vac_items = self.vacation(s, lang, today, full="vacation" in due, sent=sent_before, chat_id=chat_id)
             for block in blocks:
@@ -1066,11 +1082,11 @@ class Engine:
 
     def send_digest(self, chat_id: int, lang: str, s: dict, today: date, first: bool) -> int:
         messages, sent_items = self.build(chat_id, lang, s, today, first)
-        if not messages:
+        if not messages or self._stopped(chat_id, gone=True):
             return 0
         t = dg.TX[lang]
         d = today.strftime("%d.%m.%Y")
-        head = f"<b>{dg.e(t['title'].format(d=d))}</b>\n<i>{dg.e(t['head'].format(d=d))}</i>"
+        head = f"<b>{dg.e(t['title'].format(d=d))}</b>\n<i>{dg.e(t['head_ryanair' if getattr(self.kiwi, 'refused', False) else 'head'].format(d=d))}</i>"
         foot = t["footer"].format(url=f"{self.cfg.web_url}?lang={lang}")
         if s["profile"]["citizenship"] is None:
             foot = t["no_citizenship"] + "\n" + foot
@@ -1098,6 +1114,8 @@ class Engine:
         for chat_id, lang, s in users:
             if now.hour < s["digest"]["hour"] or self.store.digest_sent(chat_id, day):
                 continue
+            if self._stopped(chat_id, gone=True):
+                continue
             first = not self._ever_sent(chat_id)
             try:
                 items = self.send_digest(chat_id, lang, s, today, first)
@@ -1121,7 +1139,7 @@ class Engine:
         flights at all, or most stays priced by estimate only. A source that
         changes its answers raises no error, so nothing else would show it."""
         owner = self.cfg.owner_chat_id
-        if not owner or self.warned_day == day:
+        if not owner or self.warned_day == day or self._stopped(owner):
             return
         lang = next((lang for chat_id, lang, _ in users if chat_id == owner), "en")
         t = dg.TX[lang]

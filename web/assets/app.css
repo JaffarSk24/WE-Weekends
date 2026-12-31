@@ -111,6 +111,7 @@ nav.langs a[aria-current="page"] { color: var(--on-accent); background: linear-g
 .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 16px; }
 .sub { margin: 10px 0 6px; padding-left: 14px; border-left: 2px solid var(--border); }
 .sub-label { display: block; margin: 12px 0 6px; font-size: 14px; font-weight: 600; color: var(--text-soft); }
+.waiting { padding-top: 48px; padding-bottom: 48px; min-height: 50vh; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 input, select { font: inherit; color: var(--text); background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; max-width: 100%; }
@@ -136,7 +137,7 @@ select { min-width: 12em; }
 .hint.example { margin-top: 4px; overflow-wrap: anywhere; }
 .hint.example code { font-size: 13px; color: var(--text); }
 .range label { display: grid; font-size: 13px; color: var(--text-soft); }
-.hotels { display: grid; gap: 10px; }
+.hotels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .hotel-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .hotel-list .tag a { color: var(--link); text-decoration: none; text-transform: capitalize; }
 .hotel-list .tag a:hover { text-decoration: underline; }
@@ -189,6 +190,12 @@ footer a:hover { color: var(--text); }
 .pager .btn:only-of-type { margin-left: auto; }
 .step-line { margin: 0; color: var(--text-soft); font-size: 14px; }
 
+/* Stop or resume the search, on the first tab */
+.run { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin: 0 0 22px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-soft); }
+.run.stopped { border-color: var(--warn); }
+.run-text { flex: 1 1 260px; display: grid; gap: 2px; }
+.run-text span { color: var(--text-soft); font-size: 14px; }
+
 /* Switch */
 .switch { display: inline-flex; align-items: center; gap: 12px; margin: 10px 32px 10px 0; cursor: pointer; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -228,7 +235,7 @@ footer a:hover { color: var(--text); }
 .icon-btn:hover { color: var(--bad); }
 
 /* Feeds: the digests a user picks */
-.feeds { display: grid; gap: 14px; }
+.feeds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .feed { border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; background: var(--bg-soft); transition: border-color 0.15s; }
 .feed.on { border-color: var(--accent-2); }
 .feed-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; }
@@ -241,7 +248,7 @@ footer a:hover { color: var(--text); }
 
 /* Scoring presets */
 .presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-.preset { display: grid; gap: 4px; text-align: left; font: inherit; color: var(--text); background: var(--bg-soft); border: 1px solid var(--border); border-radius: 14px; padding: 14px; cursor: pointer; }
+.preset { display: grid; align-content: start; gap: 4px; text-align: left; font: inherit; color: var(--text); background: var(--bg-soft); border: 1px solid var(--border); border-radius: 14px; padding: 14px; cursor: pointer; }
 .preset span { color: var(--text-soft); font-size: 14px; }
 .preset[aria-checked="true"] { border-color: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent-2); }
 
@@ -273,32 +280,53 @@ footer a:hover { color: var(--text); }
   .segmented.seg-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .segmented.seg-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .chips.chips-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .segmented.seg-7 { display: grid; gap: 6px; grid-template-columns: repeat(7, minmax(0, 1fr)); }
   .segmented button, .chips-7 .chip { padding: 8px 4px; text-align: center; line-height: 1.25; }
   .segmented.seg-5 button { font-size: 13px; }
+  .segmented.seg-8 button { padding: 8px 11px; }
   .two.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .panel { padding: 16px 14px; }
   .prio-row { grid-template-columns: 1fr; gap: 6px; }
   .pager .step-line { display: none; }
   .feed-head { gap: 10px; }
-  .range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
-  .range label { min-width: 0; }
-  .range input[type="date"] { width: 100%; min-width: 0; font-size: 13px; padding: 8px 4px; }
+  .range { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+  .range label { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .range input[type="date"] { width: 100%; min-width: 0; padding: 8px 4px; }
+  /* under 16px an iPhone zooms the page in on every tap into a field */
+  input.age, .hotel-row .alert-price { font-size: 16px; }
   .feed { padding: 14px 12px; }
   .url-row { flex-wrap: wrap; }
   .url-row input { flex: 1 1 100%; }
-  .range .icon-btn { order: 3; }
+  .range .icon-btn { order: 3; width: 38px; height: 40px; }
   .range .segmented { order: 4; grid-column: 1 / -1; }
   .slider { grid-template-columns: 1fr 2em; }
   .slider label { grid-column: 1 / -1; }
   .card { padding: 18px 16px; }
+  .run .btn { width: 100%; text-align: center; }
 }
 .hotel-row .alert { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; color: var(--text-soft); }
-.hotel-row .alert-price { width: 150px; }
-.trips { display: grid; gap: 16px; }
-.trip { border: 1px solid var(--border); border-radius: 16px; padding: 16px; display: grid; gap: 4px; }
-.trip-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.trip-head h4 { margin: 0; font-size: 18px; }
+.hotel-row .alert-price { width: 172px; }
+.trips { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 12px; }
+.trip { border: 1px solid var(--border); border-radius: 16px; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.trip-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.trip-head h4 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .warn-text { color: var(--warn, #fbbf24); }
 .home-results { display: grid; gap: 6px; margin-top: 8px; }
 .home-pick { text-align: left; white-space: normal; }
 .trip input[type="text"] { width: 100%; max-width: 440px; }
+
+/* On an iPhone a date field keeps its own width whatever it is given, unless its native look is off */
+@supports (-webkit-touch-callout: none) {
+  input[type="date"] { -webkit-appearance: none; appearance: none; min-height: 40px; }
+}
+
+/* The narrowest phones */
+@media (max-width: 360px) {
+  .wrap { padding: 0 14px; }
+  .settings { padding: 20px 14px 120px; }
+  .tabs { margin: 0 -14px; padding: 8px 14px; }
+  .brand img { display: none; }
+  .segmented.seg-3 button { font-size: 12.5px; padding: 8px 2px; }
+  .trip { padding: 12px 10px; }
+  .preset { padding: 12px 10px; }
+}

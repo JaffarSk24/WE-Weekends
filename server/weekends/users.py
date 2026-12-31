@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .db import Database
 from .models import UserSettings, load_settings
+
+TZ = ZoneInfo("Europe/Bratislava")
 
 
 class VersionConflict(Exception):
@@ -76,8 +80,15 @@ class Users:
             con.execute("UPDATE users SET settings = ?, version = version + 1, updated_at = ? WHERE chat_id = ?", (payload, int(time.time()), chat_id))
         return "added"
 
-    def set_paused(self, chat_id: int, paused: bool) -> bool:
+    def set_paused(self, chat_id: int, paused: bool, now: datetime | None = None) -> bool:
+        """Stops or resumes the search. After a resume the next digest comes
+        at its usual hour: one whose hour passed while the search was stopped
+        is not sent late."""
+        now = now or datetime.now(TZ)
         with self.db.tx() as con:
+            row = con.execute("SELECT paused, settings FROM users WHERE chat_id = ?", (chat_id,)).fetchone()
+            if row and row["paused"] and not paused and row["settings"] and now.hour >= load_settings(row["settings"]).digest.hour:
+                con.execute("INSERT OR IGNORE INTO digests VALUES (?, ?, ?, 0)", (chat_id, now.date().isoformat(), int(now.timestamp())))
             cur = con.execute(
                 "UPDATE users SET paused = ?, updated_at = ? WHERE chat_id = ?",
                 (int(paused), int(time.time()), chat_id),

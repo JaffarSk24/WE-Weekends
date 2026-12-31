@@ -19,6 +19,8 @@ TX = {
     "ru": {
         "title": "WE Weekends · {d}",
         "head": "Цены Kiwi и отелей на {d}. Итого включает билеты туда и обратно для всех, жильё на все ночи и резерв на трансфер (оценка). У Ryanair и Wizz Air напрямую те же рейсы часто дешевле, сравните перед покупкой.",
+        "head_ryanair": "Цены Ryanair и отелей на {d}. Рейсы других авиакомпаний временно не видны: их источник не отвечает. Итого включает билеты туда и обратно для всех, жильё на все ночи и резерв на трансфер (оценка).",
+        "ryanair_only": " (сейчас видны только рейсы Ryanair)",
         "weekends": "Выходные", "solo": "один", "family": "семья", "diamonds": "Бриллианты: билеты без отеля",
         "vacation": "Отпуск", "wow": "Горящие пакеты", "from": "от",
         "nights": "ночей: {n}",
@@ -103,6 +105,8 @@ TX = {
     "sk": {
         "title": "WE Weekends · {d}",
         "head": "Ceny Kiwi a hotelov k {d}. Spolu zahŕňa letenky tam a späť pre všetkých, ubytovanie na všetky noci a rezervu na transfer (odhad). Priamo u Ryanair a Wizz Air sú tie isté lety často lacnejšie, porovnajte pred kúpou.",
+        "head_ryanair": "Ceny Ryanair a hotelov k {d}. Lety iných aerolínií dočasne nevidíme: ich zdroj neodpovedá. Spolu zahŕňa letenky tam a späť pre všetkých, ubytovanie na všetky noci a rezervu na transfer (odhad).",
+        "ryanair_only": " (momentálne vidíme len lety Ryanair)",
         "weekends": "Víkendy", "solo": "sólo", "family": "rodina", "diamonds": "Diamanty: letenky bez hotela",
         "vacation": "Dovolenka", "wow": "Last minute balíky", "from": "od",
         "nights": "nocí: {n}",
@@ -187,6 +191,8 @@ TX = {
     "en": {
         "title": "WE Weekends · {d}",
         "head": "Kiwi and hotel prices as of {d}. Total covers return flights for everyone, the stay for all nights and a transfer reserve (an estimate). Ryanair and Wizz Air often sell the same flights cheaper directly, compare before buying.",
+        "head_ryanair": "Ryanair and hotel prices as of {d}. Flights of other airlines are not visible for now: their source does not answer. Total covers return flights for everyone, the stay for all nights and a transfer reserve (an estimate).",
+        "ryanair_only": " (only Ryanair flights are visible for now)",
         "weekends": "Weekends", "solo": "solo", "family": "family", "diamonds": "Diamonds: flights without a hotel",
         "vacation": "Holiday", "wow": "Last-minute packages", "from": "from",
         "nights": "nights: {n}",

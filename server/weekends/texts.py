@@ -20,8 +20,8 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "login_bad": "Ссылка для входа устарела или уже использована. Начните вход на сайте заново.",
         "slow_down": "Слишком много запросов. Попробуйте через несколько минут.",
-        "paused": "Рассылка на паузе. Вернуть: /resume",
-        "resumed": "Рассылка снова включена.",
+        "paused": "Подбор остановлен: ничего не ищу и не пишу. Возобновить: /resume",
+        "resumed": "Подбор возобновлён: следующая подборка придёт по расписанию.",
         "no_account": "Сначала войдите на сайт и сохраните настройки.",
         "logout_all": "Вы вышли на всех устройствах ({n}).",
         "delete_ask": "Удалить аккаунт и все настройки без возможности восстановления?",
@@ -30,7 +30,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "deleted": "Аккаунт и настройки удалены. Чтобы вернуться, просто войдите на сайт снова.",
         "kept": "Ничего не удалено.",
         "help": (
-            "/settings: открыть настройки\n/pause: поставить рассылку на паузу\n/resume: включить рассылку\n"
+            "/settings: открыть настройки\n/pause: остановить подбор\n/resume: возобновить подбор\n"
             "/logout_all: выйти на всех устройствах\n/delete: удалить аккаунт\n/language: язык"
         ),
         "promoted": "Место освободилось: ваш аккаунт WE Weekends активен, рассылка начнётся по вашим настройкам.",
@@ -61,8 +61,8 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "login_bad": "Odkaz na prihlásenie vypršal alebo už bol použitý. Začnite prihlásenie na stránke znova.",
         "slow_down": "Príliš veľa požiadaviek. Skúste to o pár minút.",
-        "paused": "Posielanie je pozastavené. Obnoviť: /resume",
-        "resumed": "Posielanie je opäť zapnuté.",
+        "paused": "Vyhľadávanie je zastavené: nič nehľadám a nepíšem. Obnoviť: /resume",
+        "resumed": "Vyhľadávanie je obnovené: ďalší výber príde podľa rozvrhu.",
         "no_account": "Najprv sa prihláste na stránke a uložte nastavenia.",
         "logout_all": "Odhlásili ste sa na všetkých zariadeniach ({n}).",
         "delete_ask": "Natrvalo vymazať účet a všetky nastavenia?",
@@ -71,7 +71,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "deleted": "Účet a nastavenia sú vymazané. Ak sa chcete vrátiť, stačí sa znova prihlásiť na stránke.",
         "kept": "Nič sa nevymazalo.",
         "help": (
-            "/settings: otvoriť nastavenia\n/pause: pozastaviť posielanie\n/resume: zapnúť posielanie\n"
+            "/settings: otvoriť nastavenia\n/pause: zastaviť vyhľadávanie\n/resume: obnoviť vyhľadávanie\n"
             "/logout_all: odhlásiť všade\n/delete: vymazať účet\n/language: jazyk"
         ),
         "promoted": "Uvoľnilo sa miesto: váš účet WE Weekends je aktívny, posielanie začne podľa vašich nastavení.",
@@ -102,8 +102,8 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "login_bad": "This sign-in link has expired or was already used. Start signing in on the website again.",
         "slow_down": "Too many requests. Please try again in a few minutes.",
-        "paused": "Messages are paused. Resume: /resume",
-        "resumed": "Messages are on again.",
+        "paused": "The search is stopped: nothing is searched or sent. Resume: /resume",
+        "resumed": "The search is on again: the next digest comes on schedule.",
         "no_account": "Sign in on the website and save your settings first.",
         "logout_all": "You are signed out on all devices ({n}).",
         "delete_ask": "Delete your account and all settings permanently?",
@@ -112,7 +112,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "deleted": "Your account and settings are deleted. To come back, just sign in on the website again.",
         "kept": "Nothing was deleted.",
         "help": (
-            "/settings: open settings\n/pause: pause messages\n/resume: resume messages\n"
+            "/settings: open settings\n/pause: stop the search\n/resume: resume the search\n"
             "/logout_all: sign out everywhere\n/delete: delete account\n/language: language"
         ),
         "promoted": "A place opened up: your WE Weekends account is active and messages will start according to your settings.",
@@ -129,9 +129,9 @@ TEXTS: dict[str, dict[str, str]] = {
 }
 
 COMMANDS = {
-    "ru": [("settings", "Настройки"), ("pause", "Пауза"), ("resume", "Включить рассылку"), ("logout_all", "Выйти везде"), ("delete", "Удалить аккаунт"), ("language", "Язык"), ("help", "Помощь")],
-    "sk": [("settings", "Nastavenia"), ("pause", "Pozastaviť"), ("resume", "Zapnúť posielanie"), ("logout_all", "Odhlásiť všade"), ("delete", "Vymazať účet"), ("language", "Jazyk"), ("help", "Pomoc")],
-    "en": [("settings", "Settings"), ("pause", "Pause"), ("resume", "Resume messages"), ("logout_all", "Sign out everywhere"), ("delete", "Delete account"), ("language", "Language"), ("help", "Help")],
+    "ru": [("settings", "Настройки"), ("pause", "Остановить подбор"), ("resume", "Возобновить подбор"), ("logout_all", "Выйти везде"), ("delete", "Удалить аккаунт"), ("language", "Язык"), ("help", "Помощь")],
+    "sk": [("settings", "Nastavenia"), ("pause", "Zastaviť vyhľadávanie"), ("resume", "Obnoviť vyhľadávanie"), ("logout_all", "Odhlásiť všade"), ("delete", "Vymazať účet"), ("language", "Jazyk"), ("help", "Pomoc")],
+    "en": [("settings", "Settings"), ("pause", "Stop the search"), ("resume", "Resume the search"), ("logout_all", "Sign out everywhere"), ("delete", "Delete account"), ("language", "Language"), ("help", "Help")],
 }
 
 

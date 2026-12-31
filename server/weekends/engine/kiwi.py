@@ -102,6 +102,7 @@ class Kiwi:
         self.calls = 0
         self.failed = 0  # searches that got no answer at all, as opposed to an empty one
         self.blocked_until = 0.0  # after a refusal, no live searches until then
+        self.refused = False  # whether the last live search was refused
         with db.tx() as con:
             con.execute("CREATE TABLE IF NOT EXISTS kiwi_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL)")
 
@@ -144,11 +145,13 @@ class Kiwi:
             for attempt in range(3):
                 try:
                     data = self._post(args)
+                    self.refused = False
                     break
                 except httpx.HTTPStatusError as exc:
                     log.warning("kiwi attempt %d refused: %s", attempt + 1, exc.response.status_code)
                     if exc.response.status_code in (401, 403, 429):  # refused, not broken: no use asking again soon
                         self.blocked_until = now + BLOCK_SECONDS
+                        self.refused = True
                         break
                     time.sleep(5 * (attempt + 1))
                 except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:

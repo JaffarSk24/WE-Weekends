@@ -135,6 +135,13 @@ function render() {
   document.title = t('page_title');
   const main = me ? settingsView() : landingView();
   root.replaceChildren(header(), h('main', { id: 'main' }, main), footer());
+  centerTab();
+}
+
+// On a phone the tabs are a strip: the open one is brought to its middle.
+function centerTab() {
+  const active = root.querySelector('.tabs [aria-current="step"]');
+  if (active) active.parentNode.scrollLeft = active.offsetLeft - (active.parentNode.clientWidth - active.offsetWidth) / 2;
 }
 
 // ---------- landing and login ----------
@@ -219,10 +226,23 @@ function loginBox() {
   return box;
 }
 
+// In place of the page while the settings load, or with a way to try again.
+function waiting(problem) {
+  document.documentElement.lang = lang;
+  root.replaceChildren(header(), h('main', { id: 'main' }, h('div', { class: 'wrap waiting' },
+    problem ? [h('p', { role: 'alert' }, problem), h('button', { type: 'button', class: 'btn', onclick: () => { waiting(); loadMe(); } }, t('retry'))]
+      : h('p', { class: 'hint', role: 'status' }, t('loading')))));
+}
+
 async function loadMe() {
   if (!store.get('localStorage', TOKEN_KEY)) { me = null; render(); return; }
   const res = await api('GET', '/v1/me');
-  if (!res.ok) { me = null; render(); return; }
+  if (!res.ok) {
+    me = null;
+    // Still signed in, only the server did not answer: the sign-in page would mislead here.
+    if (store.get('localStorage', TOKEN_KEY)) waiting(errorText(res)); else render();
+    return;
+  }
   me = res.data;
   draft = structuredClone(me.settings);
   saved = JSON.stringify(draft);
@@ -237,6 +257,7 @@ async function loadMe() {
 }
 
 async function logout() {
+  if (isDirty() && !window.confirm(t('leave_unsaved'))) return;
   await api('POST', '/v1/logout');
   store.del('localStorage', TOKEN_KEY);
   me = null; draft = null;
@@ -257,13 +278,24 @@ function group(label, control, hint) {
   return h('fieldset', { class: 'field' }, h('legend', {}, label), control, hint ? h('p', { class: 'hint' }, hint) : null);
 }
 
+// A number out of its bounds goes to the nearest one, an emptied field gets
+// the kept value back: the field never shows something other than is saved.
+function settle(input, min, max, kept) {
+  const v = Number(input.value);
+  if (input.value !== '' && Number.isFinite(v) && (v < min || v > max)) {
+    input.value = String(v < min ? min : max);
+    input.dispatchEvent(new Event('input'));
+  } else input.value = String(kept ?? '');
+}
+
 function numberInput(obj, key, min, max, step = 1, suffix = '') {
   const input = h('input', {
     type: 'number', min, max, step, value: obj[key], inputmode: step < 1 ? 'decimal' : 'numeric',
     oninput: (e) => {
       const v = Number(e.target.value);
-      if (Number.isFinite(v) && v >= min && v <= max) { obj[key] = step < 1 ? Math.round(v * 10) / 10 : Math.round(v); markDirty(); }
+      if (e.target.value !== '' && Number.isFinite(v) && v >= min && v <= max) { obj[key] = step < 1 ? Math.round(v * 10) / 10 : Math.round(v); markDirty(); }
     },
+    onchange: (e) => settle(e.target, min, max, obj[key]),  // what is shown is what is saved
   });
   return suffix ? h('span', { class: 'with-suffix' }, input, h('span', { class: 'suffix' }, suffix)) : input;
 }
@@ -274,7 +306,7 @@ function kidsEditor(list) {
   const kids = h('div', { class: 'tags' });
   const paint = () => kids.replaceChildren(
     ...list.map((age, i) => h('span', { class: 'tag' },
-      h('input', { type: 'number', min: 0, max: 17, value: age, 'aria-label': t('child_age'), class: 'age', oninput: (e) => { const v = Number(e.target.value); if (v >= 0 && v <= 17) { list[i] = Math.round(v); markDirty(); } } }),
+      h('input', { type: 'number', min: 0, max: 17, value: age, 'aria-label': t('child_age'), class: 'age', oninput: (e) => { const v = Number(e.target.value); if (e.target.value !== '' && v >= 0 && v <= 17) { list[i] = Math.round(v); markDirty(); } }, onchange: (e) => settle(e.target, 0, 17, list[i]) }),
       h('span', { class: 'muted' }, t('years')),
       h('button', { type: 'button', 'aria-label': t('remove'), onclick: () => { list.splice(i, 1); paint(); markDirty(); } }, '×'))),
     list.length < 6 ? h('button', { type: 'button', class: 'btn small', onclick: () => { list.push(8); paint(); markDirty(); } }, `+ ${t('add_child')}`) : '');
@@ -284,7 +316,7 @@ function kidsEditor(list) {
 
 function stepper(obj, key, min, max, label, onchange) {
   const out = h('output', { 'aria-live': 'polite' }, String(obj[key]));
-  const set = (v) => { obj[key] = Math.min(max, Math.max(min, v)); out.textContent = String(obj[key]); markDirty(); if (onchange) onchange(); };
+  const set = (v) => { obj[key] = Math.min(max, Math.max(min, v)); out.textContent = String(obj[key]); if (onchange) onchange(); markDirty(); };
   const box = h('div', { class: 'stepper', role: 'group', 'aria-label': label },
     h('button', { type: 'button', 'aria-label': '−', onclick: () => set(obj[key] - 1) }, '−'), out,
     h('button', { type: 'button', 'aria-label': '+', onclick: () => set(obj[key] + 1) }, '+'));
@@ -456,14 +488,41 @@ function countrySingle(obj, key, allowed, emptyLabel) {
   return box;
 }
 
+// The two dates of a range. A cleared or half-typed date is not taken, the end
+// follows the start, and leaving a field shows what is kept: the server takes
+// neither an empty date nor a range that ends before it starts or lasts over 120 days.
+function dateInputs(item, gap) {
+  const real = (value) => /^2\d{3}-\d{2}-\d{2}$/.test(value);
+  const fit = () => {
+    const first = shiftDay(item.start, gap), last = shiftDay(item.start, 120);
+    if (item.end < first) item.end = first;
+    if (item.end > last) item.end = last;
+  };
+  const show = () => {
+    fit();
+    start.value = item.start; end.value = item.end;
+    end.min = shiftDay(item.start, gap); end.max = shiftDay(item.start, 120);
+    markDirty();
+  };
+  const start = h('input', { type: 'date', value: item.start, min: localDay(0), onblur: show,
+    onchange: (e) => {
+      if (!real(e.target.value)) return;
+      const days = Math.round((new Date(item.end) - new Date(item.start)) / 86400000);
+      item.start = e.target.value;
+      if (item.end < shiftDay(item.start, gap)) item.end = shiftDay(item.start, Math.max(days, gap));  // moved past the end: as long as before
+      show();
+    } });
+  const end = h('input', { type: 'date', value: item.end, min: shiftDay(item.start, gap), max: shiftDay(item.start, 120), onblur: show,
+    onchange: (e) => { if (real(e.target.value)) { item.end = e.target.value; markDirty(); } } });
+  return [h('label', {}, t('from'), start), h('label', {}, t('to'), end)];
+}
+
 function rangeList(list, max, withScope) {
   const box = h('div', { class: 'ranges' });
-  const now = new Date();  // the user's own day, not the UTC one
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const today = localDay(0);
   const paint = () => {
     box.replaceChildren(...list.map((item, i) => h('div', { class: 'range' },
-      h('label', {}, t('from'), h('input', { type: 'date', value: item.start, min: today, onchange: (e) => { item.start = e.target.value; if (item.end < item.start) { item.end = item.start; paint(); } markDirty(); } })),
-      h('label', {}, t('to'), h('input', { type: 'date', value: item.end, min: item.start, onchange: (e) => { item.end = e.target.value; markDirty(); } })),
+      dateInputs(item, 0),
       withScope ? segmented(item, 'scope', [['all', t('scope_all')], ['family', t('scope_family')]]) : null,
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': t('remove'), onclick: () => { list.splice(i, 1); paint(); markDirty(); } }, '×'))),
     list.length < max ? h('button', { type: 'button', class: 'btn small', onclick: () => { list.push(withScope ? { start: today, end: today, scope: 'all' } : { start: today, end: today }); paint(); markDirty(); } }, `+ ${t('add_range')}`) : '');
@@ -523,7 +582,8 @@ function carSettings(car) {
   const paint = () => {
     perBox.replaceChildren(numberInput(car, 'per_100', 1, 40, 0.1, `${unit()} / 100 ${t('km')}`));
     const own = h('input', { type: 'number', min: 0.05, max: 5, step: 0.01, inputmode: 'decimal', value: car.price ?? '', placeholder: t('car_price_ph'),
-      oninput: (e) => { const v = Number(e.target.value); car.price = e.target.value !== '' && v >= 0.05 && v <= 5 ? Math.round(v * 100) / 100 : null; markDirty(); } });
+      oninput: (e) => { const v = Number(e.target.value); car.price = e.target.value !== '' && v >= 0.05 && v <= 5 ? Math.round(v * 100) / 100 : null; markDirty(); },
+      onchange: (e) => settle(e.target, 0.05, 5, car.price) });
     priceBox.replaceChildren(h('span', { class: 'with-suffix' }, own, h('span', { class: 'suffix' }, `€ / ${unit()}`)));
   };
   paint();
@@ -533,25 +593,76 @@ function carSettings(car) {
     h('p', { class: 'hint' }, t('car_hint')));
 }
 
+// A warning under a control, said while its rule gives a text; every change of
+// the settings asks all of them again, so none goes stale.
+const notes = [];
+function note(rule) {
+  const el = h('p', { class: 'hint warn-text', role: 'status' });
+  const paint = () => { const text = rule(); if (el.textContent !== text) el.textContent = text; el.hidden = !text; };
+  notes.push(paint);
+  paint();
+  return el;
+}
+
+// The fewest workdays a trip of so many nights can take, leaving after work
+// and landing before it: the days in between, from the best weekday.
+function leastWorkdays(nights, workdays) {
+  const from = [0, 1, 2, 3, 4, 5, 6].map((day) => Array.from({ length: nights - 1 }, (_, i) => (day + i) % 7 + 1).filter((d) => workdays.includes(d)).length);
+  return Math.min(...from);
+}
+
 function panel(title, intro, ...body) {
   return h('div', { class: 'panel' }, h('h2', {}, title), intro ? h('p', { class: 'intro' }, intro) : null, body);
 }
 
 // ---------- settings ----------
 
+// Stops the whole search for this user, or starts it again. It works at once,
+// apart from the settings, which wait for "Save".
+function runSwitch() {
+  const button = h('button', {
+    type: 'button', class: me.paused ? 'btn primary' : 'btn',
+    onclick: async () => {
+      button.disabled = true;
+      const paused = !me.paused;
+      const res = await api('POST', '/v1/pause', { paused });
+      if (res.ok) {
+        me.paused = paused;
+        render();
+        root.querySelector('.run .btn')?.focus();
+        return;
+      }
+      button.disabled = false;
+      window.alert(errorText(res));
+    },
+  }, t(me.paused ? 'run_resume' : 'run_stop'));
+  return h('div', { class: me.paused ? 'run stopped' : 'run' },
+    h('div', { class: 'run-text', role: 'status' }, h('strong', {}, t(me.paused ? 'run_off' : 'run_on')), h('span', {}, t(me.paused ? 'run_off_d' : 'run_on_d'))),
+    button);
+}
+
 const TABS = ['from', 'where', 'budget', 'calendar', 'feeds', 'score', 'digest'];
 let tab = TABS.includes(store.get('sessionStorage', 'wew.tab')) ? store.get('sessionStorage', 'wew.tab') : 'from';
 let paintPresets = () => {};
+let openTab = null;
 
 function settingsView() {
   const s = draft;
+  notes.length = 0;
+  // Trips so long that they always take more workdays than allowed: nothing would ever be found.
+  const lostNote = () => note(() => {
+    const lost = leastWorkdays(s.trip.nights_min, s.calendar.workdays);
+    return lost > s.calendar.max_lost_workdays ? fmt('nights_lost', { n: s.trip.nights_min, k: lost, m: s.calendar.max_lost_workdays }) : '';
+  });
   const status = [];
   if (me.status === 'waitlist') status.push(h('p', { class: 'banner warn' }, fmt('st_waitlist', { n: me.waitlist_position })));
-  if (me.paused) status.push(h('p', { class: 'banner' }, t('st_paused')));
+  const stoppedNote = me.paused ? h('p', { class: 'banner' }, t('st_paused')) : null;
+  if (stoppedNote) status.push(stoppedNote);
   if (!me.configured) status.push(h('p', { class: 'banner' }, t('st_new')));
 
   // 1. From where and who
   const from = panel(t('tab_from'), t('from_intro'),
+    me.configured ? runSwitch() : null,
     group(t('origins'), chips(s.profile.origins, Object.entries(geo.airports).map(([code, city]) => [code, `${city} ${code}`]), { min: 1, max: 6 }), t('origins_hint')),
     h('div', { class: 'two' },
       group(t('citizenship'), countrySingle(s.profile, 'citizenship', null, t('add_country'))),
@@ -580,6 +691,7 @@ function settingsView() {
     h('h3', {}, t('s_trip')),
     h('div', { class: 'two compact' },
       group(t('nights_min'), nightsMin), group(t('nights_max'), nightsMax)),
+    lostNote(),
     group(t('horizon'), segmented(s.trip, 'horizon_days', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [180, '180']])));
 
   // 3. Budget and stay
@@ -610,6 +722,7 @@ function settingsView() {
     group(t('holiday_country'), segmented(s.calendar, 'holiday_country', geo.holiday_countries.map((c) => [c, countryName(c)]))),
     group(t('workdays'), chips(s.calendar.workdays, t('days').map((d, i) => [i + 1, d]), { max: 7 })),
     group(t('max_lost'), segmented(s.calendar, 'max_lost_workdays', [[0, t('lost_0')], [1, t('lost_1')], [2, t('lost_2')]])),
+    lostNote(),
     group(t('school'), h('div', {},
       segmented(school, 'mode', [['none', t('school_none')], ['region', t('school_region')], ['manual', t('school_manual')]], () => {
         if (school.mode === 'region' && !school.region) { school.region = 'SK-BL'; schoolRegion.replaceChildren(h('span', { class: 'sub-label' }, t('region')), segmented(school, 'region', geo.school_regions.SK.map((r) => [r, t(`r_${r.replace('-', '_')}`)]))); }
@@ -632,7 +745,6 @@ function settingsView() {
   };
   // Holiday trips: each on its own dates with its own transport, party, places, hotels and suggestions.
   const vac = s.blocks.vacation;
-  hotelPainters.length = 0;
   const tripsBox = h('div', { class: 'trips' });
   const newTrip = () => {
     const id = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -676,7 +788,8 @@ function settingsView() {
         // Between full summaries a hotel with a price here writes only once it costs that or less.
         const alert = h('input', { type: 'number', min: 50, max: 50000, step: 10, inputmode: 'numeric', class: 'alert-price', value: trip.price_alerts[url] || '',
           placeholder: t('alert_placeholder'), 'aria-label': t('alert_label'),
-          oninput: (e) => { const v = Math.round(Number(e.target.value)); if (v >= 50 && v <= 50000) trip.price_alerts[url] = v; else delete trip.price_alerts[url]; markDirty(); } });
+          oninput: (e) => { const v = Math.round(Number(e.target.value)); if (v >= 50 && v <= 50000) trip.price_alerts[url] = v; else delete trip.price_alerts[url]; markDirty(); },
+          onchange: (e) => settle(e.target, 50, 50000, trip.price_alerts[url]) });
         return h('div', { class: 'hotel-row' },
           h('span', { class: 'tag' },
             h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, hotelLabel(url)),
@@ -708,19 +821,23 @@ function settingsView() {
       group(t('min_rating'), segmented(sug, 'min_rating', [[7.5, '7.5+'], [8, '8+'], [8.5, '8.5+'], [9, '9+']])),
       toggle(sug, 'all_inclusive', t('all_inclusive')), toggle(sug, 'aquapark', t('aquapark')),
       h('p', { class: 'hint' }, t('suggest_beach')));
-    const homeNote = h('p', { class: 'hint warn-text', hidden: trip.transport === 'air' || Boolean(s.profile.home) }, t('needs_home'));
+    const homeNote = note(() => (trip.transport === 'air' || s.profile.home ? '' : t('needs_home')));
     const title = h('h4', {}, trip.name || fmt('trip_n', { n: index + 1 }));
-    const start = h('input', { type: 'date', value: trip.start, min: localDay(0), onchange: (e) => {
-      trip.start = e.target.value; if (trip.end <= trip.start) { trip.end = shiftDay(trip.start, 1); end.value = trip.end; } end.min = shiftDay(trip.start, 1); markDirty(); } });
-    const end = h('input', { type: 'date', value: trip.end, min: shiftDay(trip.start, 1), onchange: (e) => { trip.end = e.target.value; markDirty(); } });
+    // Dates nothing can be found for: gone by, or a period too short for the nights.
+    const dateNote = note(() => {
+      const nights = Math.round((new Date(trip.end) - new Date(trip.start)) / 86400000);
+      if (trip.flexible && nights > trip.flex_nights) return shiftDay(localDay(2), trip.flex_nights) > trip.end ? t('trip_past') : '';
+      if (trip.start <= localDay(0)) return t('trip_past');
+      return trip.flexible && nights < trip.flex_nights ? fmt('flex_short', { n: trip.flex_nights }) : '';
+    });
     return h('article', { class: 'trip' },
       h('div', { class: 'trip-head' }, title,
         h('button', { type: 'button', class: 'btn small danger', onclick: () => { if (window.confirm(t('trip_remove_confirm'))) { vac.trips.splice(index, 1); paintTrips(); markDirty(); } } }, t('trip_remove'))),
       field(t('trip_name'), h('input', { type: 'text', maxlength: 60, value: trip.name, placeholder: t('trip_name_ph'),
         oninput: (e) => { trip.name = e.target.value.replace(/[<>\u0000-\u001f]/g, ''); title.textContent = trip.name || fmt('trip_n', { n: index + 1 }); markDirty(); } })),
-      group(t('trip_dates'), h('div', { class: 'range' }, h('label', {}, t('from'), start), h('label', {}, t('to'), end))),
+      group(t('trip_dates'), h('div', {}, h('div', { class: 'range' }, dateInputs(trip, 1)), dateNote)),
       toggle(trip, 'flexible', t('flexible'), () => { flex.hidden = !trip.flexible; }), flex,
-      group(t('transport'), segmented(trip, 'transport', transportOptions(), () => { homeNote.hidden = trip.transport === 'air' || Boolean(s.profile.home); })), homeNote,
+      group(t('transport'), segmented(trip, 'transport', transportOptions())), homeNote,
       group(t('party'), segmented(trip, 'party', [['solo', t('solo')], ['family', t('family')]], () => { family.hidden = trip.party !== 'family'; })), family,
       group(t('vac_countries'), countryPicker(trip.countries, 30)),
       group(t('trip_exclude'), placePicker(trip.exclude_places, 50), t('trip_exclude_hint')),
@@ -729,22 +846,29 @@ function settingsView() {
       h('p', { class: 'hint' }, t('terms_hint')),
       toggle(sug, 'enabled', t('suggest'), () => { sugBox.hidden = !sug.enabled; }), sugBox);
   };
+  let pageNotes = 0;  // the notes after these belong to the trips and are made anew with them
   const paintTrips = () => {
     hotelPainters.length = 0;
+    notes.length = pageNotes;
     tripsBox.replaceChildren(...vac.trips.map(tripCard),
       vac.trips.length < 8 ? h('button', { type: 'button', class: 'btn', onclick: () => { vac.trips.push(newTrip()); paintTrips(); markDirty(); } }, `+ ${t('trip_add')}`) : '');
   };
-  paintTrips();
-  refreshHotels();
-  hotelsRefresh = () => refreshHotels();
   // Weekends: by air, by train or by car from home.
   const wk = s.blocks.weekends;
   const driveBox = h('div', { class: 'sub', hidden: wk.transport !== 'car' },
     field(t('max_drive'), select(wk, 'max_drive_hours', Array.from({ length: 9 }, (_, i) => [i + 2, fmt('hours_n', { n: i + 2 })]))));
-  const wkNote = h('p', { class: 'hint warn-text', hidden: wk.transport === 'air' || Boolean(s.profile.home) }, t('needs_home'));
+  const wkNote = note(() => {
+    if (wk.transport === 'air') return '';
+    if (!s.profile.home) return t('needs_home');
+    return s.trip.nights_min > 2 || s.trip.nights_max < 2 ? t('ground_nights') : '';
+  });
   const weekendsExtra = h('div', {},
-    group(t('transport'), segmented(wk, 'transport', transportOptions(), () => { driveBox.hidden = wk.transport !== 'car'; wkNote.hidden = wk.transport === 'air' || Boolean(s.profile.home); })),
+    group(t('transport'), segmented(wk, 'transport', transportOptions(), () => { driveBox.hidden = wk.transport !== 'car'; })),
     driveBox, wkNote);
+  pageNotes = notes.length;
+  paintTrips();
+  refreshHotels();
+  hotelsRefresh = () => refreshHotels();
   const feeds = panel(t('tab_feeds'), t('feeds_intro'),
     h('div', { class: 'feeds' },
       feed('weekends', '🌊', weekendsExtra),
@@ -777,21 +901,13 @@ function settingsView() {
   const score = panel(t('tab_score'), t('rating_hint'), presetCards, fine);
 
   // 7. Messages and account
-  const pausedBox = { paused: me.paused };
   const digest = panel(t('tab_digest'), t('digest_hint'),
     h('div', { class: 'two' },
       field(t('hour'), select(s.digest, 'hour', Array.from({ length: 18 }, (_, i) => [i + 5, `${String(i + 5).padStart(2, '0')}:00`]))),
       group(t('weekly_day'), segmented(s.digest, 'weekly_day', t('days').map((d, i) => [i + 1, d])))),
     h('h3', {}, t('s_account')),
-    toggle(pausedBox, 'paused', t('pause'), async () => {
-      const res = await api('POST', '/v1/pause', { paused: pausedBox.paused });
-      if (res.ok) { me.paused = pausedBox.paused; render(); return; }
-      pausedBox.paused = me.paused;  // not saved: the switch goes back and says why
-      render();
-      window.alert(errorText(res));
-    }),
     h('div', { class: 'buttons left' },
-      h('button', { type: 'button', class: 'btn small', onclick: async () => { await api('POST', '/v1/logout-all'); store.del('localStorage', TOKEN_KEY); me = null; render(); } }, t('logout_all')),
+      h('button', { type: 'button', class: 'btn small', onclick: async () => { if (isDirty() && !window.confirm(t('leave_unsaved'))) return; await api('POST', '/v1/logout-all'); store.del('localStorage', TOKEN_KEY); me = null; render(); } }, t('logout_all')),
       h('button', { type: 'button', class: 'btn small danger', onclick: async () => {
         if (!window.confirm(t('delete_confirm'))) return;
         const res = await api('DELETE', '/v1/me', { confirm: 'DELETE' });
@@ -810,13 +926,13 @@ function settingsView() {
     const i = TABS.indexOf(name);
     nav.querySelectorAll('button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === name ? 'step' : 'false'));
     for (const [k, p] of Object.entries(panels)) p.hidden = k !== name;
+    if (stoppedNote) stoppedNote.hidden = name === 'from';  // the first tab says it next to the button
     stepLine.textContent = fmt('step_of', { n: i + 1, m: TABS.length });
     prev.hidden = i === 0;
     // On the last step the save bar below does the saving; no second button.
     next.hidden = i === TABS.length - 1;
     if (!next.hidden) next.textContent = `${t('next')}: ${t(`tab_${TABS[i + 1]}`)} →`;
-    const active = nav.querySelector(`[data-tab="${name}"]`);
-    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest', inline: 'center' });
+    centerTab();
     if (scroll) window.scrollTo({ top: 0 });
   };
   TABS.forEach((name, i) => nav.append(h('button', { type: 'button', 'data-tab': name, onclick: () => show(name, true) },
@@ -826,6 +942,7 @@ function settingsView() {
   content.append(...Object.values(panels), h('div', { class: 'pager' }, prev, stepLine, next));
   const view = h('div', { class: 'wrap settings' }, status, h('div', { class: 'layout' }, nav, content), saveBar());
   show(tab, false);
+  openTab = show;
   return view;
 }
 
@@ -879,14 +996,14 @@ function hotelLabel(url) {
 let bar = null;
 function saveBar() {
   const status = h('span', { class: 'status', role: 'status' });
-  const button = h('button', { class: 'btn primary', type: 'button', onclick: save }, me && !me.configured ? t('finish') : t('save'));
+  const button = h('button', { class: 'btn primary', type: 'button', onclick: () => save() }, me && !me.configured ? t('finish') : t('save'));
   bar = { el: h('div', { class: 'savebar' }, h('div', { class: 'wrap' }, status, button)), status, button };
   paintBar();
   return bar.el;
 }
 
 function isDirty() { return draft && JSON.stringify(draft) !== saved; }
-function markDirty() { paintBar(); }
+function markDirty() { notes.forEach((paint) => paint()); paintBar(); }
 function paintBar(text) {
   if (!bar) return;
   const dirty = isDirty() || !me.configured;
@@ -894,23 +1011,82 @@ function paintBar(text) {
   bar.status.textContent = text || (dirty ? t('unsaved') : t('saved'));
 }
 
-async function save() {
+// Where a field the server refused stands on the page, from its path like
+// settings.blocks.vacation.trips.0.end
+const SECTION_TAB = { profile: 'from', geography: 'where', priorities: 'where', trip: 'where', budgets: 'budget', stay: 'budget',
+  calendar: 'calendar', blocks: 'feeds', rating: 'score', digest: 'digest' };
+const fieldTab = (path) => SECTION_TAB[path.split('.')[1]];
+function fieldPlace(path) {
+  const name = fieldTab(path);
+  if (!name) return path;
+  const n = path.match(/\.trips\.(\d+)/);
+  const trip = n && draft.blocks.vacation.trips[Number(n[1])];
+  return trip ? `${t(`tab_${name}`)}, ${trip.name || fmt('trip_n', { n: Number(n[1]) + 1 })}` : t(`tab_${name}`);
+}
+
+// Three versions of the settings into one: what was changed here since the
+// last save wins, everything else is as saved elsewhere. Lists of names and
+// addresses take the additions and removals of both, trips go by their id.
+function merged(base, mine, theirs) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (same(mine, base)) return theirs;
+  if (same(theirs, base) || same(mine, theirs)) return mine;
+  const lists = [base, mine, theirs].every(Array.isArray);
+  if (lists && [...base, ...mine, ...theirs].every((x) => typeof x === 'string')) {
+    return [...theirs.filter((x) => mine.includes(x) || !base.includes(x)), ...mine.filter((x) => !base.includes(x) && !theirs.includes(x))];
+  }
+  if (lists && [...base, ...mine, ...theirs].every((x) => x && x.id)) {
+    const by = (list, id) => list.find((x) => x.id === id);
+    return [...mine.filter((x) => by(theirs, x.id) || !by(base, x.id)).map((x) => (by(base, x.id) && by(theirs, x.id) ? merged(by(base, x.id), x, by(theirs, x.id)) : x)),
+      ...theirs.filter((x) => !by(base, x.id) && !by(mine, x.id))];
+  }
+  const objects = [base, mine, theirs].every((x) => x && typeof x === 'object' && !Array.isArray(x));
+  if (!objects) return mine;
+  const out = {};
+  for (const key of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
+    const value = merged(base[key], mine[key], theirs[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+async function save(again) {
   bar.button.disabled = true;
   paintBar(t('saving'));
   const res = await api('PUT', '/v1/settings', { version: me.version, lang, settings: draft });
   bar.button.disabled = false;
   if (res.ok) {
+    const firstSave = !me.configured;
     me.version = res.data.version;
     me.configured = true;
     me.lang = lang;
     saved = JSON.stringify(draft);
+    if (firstSave) render();  // the "check and save" note goes, the button that stops the search comes
     bar.button.textContent = t('save');
     paintBar();
     if (hotelsRefresh) hotelsRefresh();
     return;
   }
+  if (res.status === 409 && !again) {
+    // Saved elsewhere meanwhile, most often a hotel added by a button in the bot:
+    // this page's changes go on top of that, and the save is tried once more.
+    const fresh = await api('GET', '/v1/me');
+    if (!fresh.ok) { paintBar(errorText(fresh)); return; }
+    draft = merged(JSON.parse(saved), draft, fresh.data.settings);
+    saved = JSON.stringify(fresh.data.settings);
+    me = fresh.data;
+    render();
+    await save(true);
+    return;
+  }
   if (res.status === 409) { window.alert(t('err_conflict')); await loadMe(); return; }
-  if (res.status === 422 && Array.isArray(res.data.fields)) { paintBar(fmt('err_fields', { f: res.data.fields.slice(0, 5).join(', ') })); return; }
+  if (res.status === 422 && Array.isArray(res.data.fields)) {
+    const bad = [...new Set(res.data.fields.map(fieldPlace))];
+    const first = res.data.fields.map(fieldTab).find(Boolean);
+    if (first && openTab) openTab(first, true);
+    paintBar(fmt('err_fields', { f: bad.slice(0, 3).join(', ') }));
+    return;
+  }
   if (res.status === 401) {
     // The session ended: the edits wait in this tab and come back after signing in.
     store.set('sessionStorage', DRAFT_KEY, JSON.stringify(draft));
@@ -932,8 +1108,8 @@ async function start() {
     return;
   }
   if (document.body.dataset.page === 'privacy') { renderPrivacy(); return; }
+  if (location.hash.includes('tgWebAppData') || store.get('localStorage', TOKEN_KEY)) waiting(); else render();
   await telegramSignIn();
-  render();
   await loadMe();
 }
 
