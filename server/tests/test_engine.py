@@ -1660,7 +1660,7 @@ def test_an_aviasales_fare_becomes_a_trip():
     far = parse(fare(destination_airport="AYT", return_at="2027-02-07T21:00:00+03:00", duration_to=170, duration_back=180))
     assert far.arrive == datetime(2027, 2, 5, 23, 0) and far.back == datetime(2027, 2, 7, 22, 0)
     assert parse(fare(return_transfers=1)) is None and parse(fare(return_at=None)) is None and parse({}) is None
-    assert it.url == "https://www.aviasales.com/search/VIE0502PMI07021" and booking_link(it, 2, 1).endswith("PMI070221") and booking_link(it, 2, 0, 1).endswith("PMI0702201")
+    assert it.url == "https://www.aviasales.com/search/VIE0502PMI07021?currency=eur" and booking_link(it, 2, 1).endswith("PMI070221?currency=eur") and booking_link(it, 2, 0, 1).endswith("PMI0702201?currency=eur")
     assert months(date(2026, 12, 31), date(2027, 2, 1)) == ["2026-12", "2027-01", "2027-02"]
 
 
@@ -1693,7 +1693,7 @@ def test_other_airlines_come_from_aviasales_while_kiwi_refuses(env, monkeypatch)
     asked.clear()
     assert len(engine._search("ES", **ask, fly_days="4,5,6", ret_fly_days="0,1")) == 1 and not asked  # the same days, already known
     exact = engine._search("ES", flyFrom="VIE", flyTo="PMI", departureDate="05/02/2027", returnDate="07/02/2027", adults=2, children=1)
-    assert [f.price for f in exact] == [186.0] and exact[0].url.endswith("VIE0502PMI070221") and asked[-1]["destination"] == "PMI"
+    assert [f.price for f in exact] == [186.0] and exact[0].url.endswith("VIE0502PMI070221?currency=eur") and asked[-1]["destination"] == "PMI"
     assert engine.kiwi.refused and engine._only_ryanair(dg.TX["ru"]) == ""
     engine.build = lambda *a: ([("text", None)], [])
     engine.send_digest(42, "en", settings(), date(2026, 11, 11), first=False)

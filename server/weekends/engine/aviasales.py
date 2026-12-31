@@ -44,9 +44,9 @@ AIRLINES = {"W6": "Wizz Air", "W4": "Wizz Air", "W9": "Wizz Air", "5W": "Wizz Ai
 
 
 def booking_link(it: Itinerary, adults: int = 1, children: int = 0, infants: int = 0) -> str:
-    """The same route, dates and party on Aviasales: /search/VIE1102PMI140221."""
+    """The same route, dates and party on Aviasales, in euros: /search/VIE1102PMI140221."""
     party = f"{adults}{children or ''}" if not infants else f"{adults}{children}{infants}"
-    return f"{SITE}{it.origin}{it.depart:%d%m}{it.dest}{it.ret_depart:%d%m}{party}"
+    return f"{SITE}{it.origin}{it.depart:%d%m}{it.dest}{it.ret_depart:%d%m}{party}?currency=eur"
 
 
 def months(first: date, last: date) -> list[str]:
