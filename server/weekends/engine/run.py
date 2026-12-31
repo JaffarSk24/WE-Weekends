@@ -1182,6 +1182,7 @@ def main(argv: list[str]) -> None:
     db = Database(cfg.db_path)
     if len(argv) >= 2 and argv[0] == "--dry-run":
         engine = Engine(cfg, db, PrintTelegram())  # type: ignore[arg-type]
+        engine.store.mark_sent = lambda *args: None  # nothing was sent: a trip only printed here must still reach the user
         chat_id = int(argv[1])
         users = [u for u in engine.users() if u[0] == chat_id]
         if not users:

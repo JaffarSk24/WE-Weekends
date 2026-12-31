@@ -1480,3 +1480,17 @@ def test_no_flights_is_said_with_care_while_kiwi_refuses(env):
     engine.send_digest(42, "en", s, date(2026, 11, 11), first=False)
     head = next(m for m in tg.sent if "WE Weekends ·" in str(m))
     assert "Ryanair and hotel prices" in str(head)
+
+
+def test_a_dry_run_leaves_no_trace_of_sending(env, monkeypatch, capsys):
+    from weekends.engine import run
+    client, tg, app = env
+    head = {"Authorization": f"Bearer {login(client, app, tg, 42)}"}
+    s = client.get("/v1/me", headers=head).json()["settings"]
+    client.put("/v1/settings", json={"version": 0, "lang": "ru", "settings": s}, headers=head)
+    monkeypatch.setattr(run.config_module, "load", lambda: app.state.cfg)
+    monkeypatch.setattr(run.Engine, "ensure_searches", lambda *a: None)
+    monkeypatch.setattr(run.Engine, "build", lambda *a: ([("a trip", None)], [("solo:k", 40.0)]))
+    run.main(["--dry-run", "42"])
+    assert "a trip" in capsys.readouterr().out
+    assert Engine(app.state.cfg, app.state.db, tg).store.last_sent(42) == {}
