@@ -10,6 +10,7 @@ costs nothing and a new user's first digest arrives within minutes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -27,7 +28,10 @@ from .. import config as config_module
 from ..db import Database
 from ..models import GEO, load_settings
 from ..telegram import Telegram
+from ..users import Users
 from . import digest as dg
+from .aviasales import SITE as AVIASALES
+from .aviasales import Aviasales, for_party
 from .calendar import UserCalendar
 from .entry import allowed, status
 from .hotels import Hotels, StayQuery, compare_link, tripadvisor_keys
@@ -43,6 +47,8 @@ from .stayforlong import ALL_INCLUSIVE, Offer, Stayforlong
 from .store import Store
 from .tracked import Match, Tracked, hotel_country, hotel_name, nearest, short_name
 from .weather import WeatherSource
+from .why import TX as WHY
+from .why import reasons
 from .wow import WowFeed
 
 log = logging.getLogger("weekends.engine")
@@ -194,6 +200,13 @@ class Block(str):
     buttons: list[list[dict]] | None = None
 
 
+def settings_mark(s: dict) -> str:
+    """Tells whether the settings behind the trips changed. The holiday block
+    and the hour of the digest have no part in them."""
+    part = {k: v for k, v in s.items() if k not in ("digest", "blocks", "rating")} | {k: v for k, v in s["blocks"].items() if k != "vacation"}
+    return hashlib.sha256(json.dumps(part, sort_keys=True).encode()).hexdigest()[:16]
+
+
 class Undelivered(Exception):
     """Telegram accepted none of the messages of a digest."""
 
@@ -205,6 +218,7 @@ class Engine:
         self.tg = tg
         self.kiwi = Kiwi(db)
         self.ryanair = Ryanair(db)
+        self.aviasales = Aviasales(db, cfg.travelpayouts_token)
         self.sfl = Stayforlong(db)
         self.hotels = Hotels(db, self.sfl)
         self.weather = WeatherSource(db)
@@ -218,6 +232,8 @@ class Engine:
         self.pool_day: date | None = None
         self.stays: dict[str, int] = defaultdict(int)  # where today's stay prices came from
         self.holiday: dict[str, int] = defaultdict(int)  # tracked holiday hotels asked for a price, and priced
+        self.missed: dict[str, tuple[int, float | None]] = {}  # by mode, in the last pick: trips held back as already sent, the cheapest over budget
+        self.outcome: dict[str, tuple[bool, bool]] = {}  # by mode, in the last build: something found, the user told why not
         self.warned_day = ""
         self.undelivered: dict[tuple[int, str], int] = {}
 
@@ -254,6 +270,7 @@ class Engine:
             self.holiday.clear()
             self.kiwi.purge()
             self.ryanair.purge()
+            self.aviasales.purge()
         need: dict[tuple[str, str], dict] = {}
         who: dict[tuple[str, str], set[int]] = defaultdict(set)
         for chat_id, _, s in users:
@@ -281,20 +298,21 @@ class Engine:
     def _search(self, country: str = "", **args) -> list[Itinerary]:
         """Direct flights from Kiwi; when Kiwi gives no answer at all (it
         refused or failed), the same search on Ryanair's fare finder, which
-        knows only its own flights but keeps the digest going. Kiwi's last
+        knows only its own flights but keeps the digest going, and on
+        Aviasales, where a token is set, for the other airlines. Kiwi's last
         answer to the same search, if there is one, comes first."""
         failed = getattr(self.kiwi, "failed", 0)
         found = self.kiwi.search(country, **args)
         if found or getattr(self.kiwi, "failed", 0) == failed or not hasattr(self, "ryanair"):
             return found
-        return self._ryanair_search(country, args)
+        return self._other_search(country, args)
 
     def _only_ryanair(self, t: dict) -> str:
         """Said after "no direct flights" while Kiwi refuses: then only
         Ryanair was asked, and other airlines may well fly there."""
-        return t["ryanair_only"] if getattr(self.kiwi, "refused", False) else ""
+        return t["ryanair_only"] if getattr(self.kiwi, "refused", False) and not self.aviasales.on else ""
 
-    def _ryanair_search(self, country: str, args: dict) -> list[Itinerary]:
+    def _other_search(self, country: str, args: dict) -> list[Itinerary]:
         origin, to = str(args.get("flyFrom", "")), str(args.get("flyTo", ""))
         if len(origin) != 3:
             return []
@@ -318,6 +336,11 @@ class Engine:
             start += step
             if len(found) > 400 or (start - out_from).days > 190:
                 break
+        ours = self.aviasales.round_trips(origin, out_from, out_to, back_from, back_to, nights, dest) if hasattr(self, "aviasales") else []
+        for it in ours:
+            place = destinations().get(it.dest)
+            if place:
+                found.append(replace(it, city=place["city"], country=str(place["country"]).upper()))
         adults, children, infants = int(args.get("adults", 1)), int(args.get("children", 0)), int(args.get("infants", 0))
         out = []
         for it in {it.key: it for it in found}.values():  # neighbouring windows may bring the same trip
@@ -330,6 +353,9 @@ class Engine:
             if args.get("fly_days") and (it.depart.weekday() + 1) % 7 not in {int(x) for x in str(args["fly_days"]).split(",")}:
                 continue  # Kiwi counts days from Sunday = 0
             if args.get("ret_fly_days") and (it.ret_depart.weekday() + 1) % 7 not in {int(x) for x in str(args["ret_fly_days"]).split(",")}:
+                continue
+            if it.url.startswith(AVIASALES):
+                out.append(replace(for_party(it, adults, children, infants), country=country or it.country))
                 continue
             out.append(Itinerary(**{**it.__dict__, "country": country or it.country, "price": party_price(it.price, adults, children, infants)}))
         return out
@@ -379,7 +405,7 @@ class Engine:
         return out
 
     def _family_price(self, it: Itinerary, s: dict) -> float | None:
-        if it.url.startswith("https://www.ryanair.com/"):
+        if it.url.startswith(("https://www.ryanair.com/", AVIASALES)):
             adults, children, infants, _ = party_of(s, "family")
             return party_price(it.price, adults, children, infants)  # a child pays a seat as an adult, an infant a fee
         if it.mode == "car":
@@ -420,22 +446,23 @@ class Engine:
         if d.get("lat") is not None:
             c.weather = self.weather.get(d["lat"], d["lon"], c.it.arrive.date(), c.it.ret_depart.date())
 
-    def pick(self, chat_id: int, s: dict, lang: str, mode: str, today: date) -> list[Candidate]:
+    def _pool_for(self, s: dict, mode: str, today: date) -> list[Itinerary]:
+        if mode != "diamond" and s["blocks"]["weekends"].get("transport", "air") != "air":
+            return self._ground_pool(s, today)
+        return [it for o in s["profile"]["origins"] for it in self.pool.get(o, {}).values()]
+
+    def _fitting(self, s: dict, mode: str, today: date, found: list[Itinerary], ratings: dict[str, tuple[int, int]]) -> list[Candidate]:
+        """The trips among found that pass the user's settings, before anything
+        is asked about a stay or a family's price."""
         cal = UserCalendar(s)
         countries = allowed_countries(s)
         ex = Exclusions(s["geography"]["exclude_places"])
         family = mode == "family"
         budget = s["budgets"]["family"]["budget_eur"] if family else s["budgets"]["solo"]["budget_eur"]
-        ratings = self.store.ratings(chat_id)
-        avoid = tuple(k[6:] for k, (v, _) in ratings.items() if k.startswith("hotel:") and v < 0)
-        sent = self.store.last_sent(chat_id)
         nights = (s["trip"]["nights_min"], s["trip"]["nights_max"])
         transfer = (50 if family else 30) if s["budgets"]["include_transfer"] else 0
         if mode != "diamond" and s["blocks"]["weekends"].get("transport", "air") != "air":
-            found = self._ground_pool(s, today)  # by car or by train from home: no airport transfer
-            transfer = 0
-        else:
-            found = [it for o in s["profile"]["origins"] for it in self.pool.get(o, {}).values()]
+            transfer = 0  # by car or by train from home: no airport transfer
         pool = [it for it in found if it.country in countries and not ex.destination(it.dest, city_name(it.dest, it.city, "en"))]
         cands = []
         for it in pool:
@@ -456,6 +483,19 @@ class Engine:
             c.usual = self.store.usual_price(f"{it.origin}-{it.dest}", f"{it.depart:%Y-%m}")
             c.penalty = score(c, s, budget if mode != "diamond" else s["blocks"]["diamonds"]["max_price_eur"], ratings)
             cands.append(c)
+        return cands
+
+    def pick(self, chat_id: int, s: dict, lang: str, mode: str, today: date, again: bool = False) -> list[Candidate]:
+        """The best trips of one kind. With again, those already sent count
+        too: the user asked for everything there is right now."""
+        ex = Exclusions(s["geography"]["exclude_places"])
+        family = mode == "family"
+        budget = s["budgets"]["family"]["budget_eur"] if family else s["budgets"]["solo"]["budget_eur"]
+        ratings = self.store.ratings(chat_id)
+        avoid = tuple(k[6:] for k, (v, _) in ratings.items() if k.startswith("hotel:") and v < 0)
+        sent = {} if again else self.store.last_sent(chat_id)
+        held, over = 0, None
+        cands = self._fitting(s, mode, today, self._pool_for(s, mode, today), ratings)
         cands.sort(key=lambda c: (c.penalty, c.flight_price))
         limit = MAX_ITEMS["diamonds" if mode == "diamond" else "weekends"]
         chosen: list[Candidate] = []
@@ -469,6 +509,7 @@ class Engine:
             # compared on the one-person fare, which every mode starts from
             prev = sent.get(f"{mode}:{c.it.key}")
             if prev is not None and c.it.price > prev * 0.9:
+                held += 1
                 continue
             checks += 1
             if family:
@@ -480,6 +521,7 @@ class Engine:
                 self._stay(c, s, lang, ex, avoid)
                 self._weather(c)
                 if c.total > budget:
+                    over = min(over or c.total, c.total)
                     continue
                 c.penalty = score(c, s, budget, ratings)
                 if c.hotel_price is None:
@@ -489,7 +531,31 @@ class Engine:
             seen_dest.add(c.it.dest)
             chosen.append(c)
         chosen.sort(key=lambda c: (c.penalty, c.total))
+        self.missed[mode] = (held, over)
         return chosen
+
+    def _nothing(self, chat_id: int, lang: str, s: dict, mode: str, today: date, now: bool) -> str:
+        """Why there are no trips of this kind and what would bring them: said
+        when the user asked right now, otherwise once digests keep coming
+        empty (three in a row, or two over a week), and at most once a week."""
+        n, since, told = self.store.misses(chat_id, mode, settings_mark(s))
+        n += 1
+        if not now:
+            days = (today - date.fromisoformat(since)).days if since else 0
+            if not (n >= 3 or (n >= 2 and days >= 7)) or (told and (today - date.fromisoformat(told)).days < 7):
+                return ""
+        t = WHY[lang]
+        found = self._pool_for(s, mode, today)
+        ratings = self.store.ratings(chat_id)
+        countries = allowed_countries(s)
+        ground = mode != "diamond" and s["blocks"]["weekends"].get("transport", "air") != "air"
+        held, over = self.missed.get(mode, (0, None))
+        lines = [t["now"] if now else t["row"].format(n=n),
+                 *reasons(lang, s, mode, today, ground, bool(countries), any(it.country in countries for it in found), held, over,
+                          lambda other: self._fitting(other, mode, today, found, ratings))]
+        if not ground and self._only_ryanair(dg.TX[lang]):
+            lines.append(t["ryanair"])
+        return dg.e("\n".join(lines))
 
     def _geos_for(self, country: str) -> list[str]:
         """TripAdvisor areas of the destination cities of one country."""
@@ -1028,24 +1094,32 @@ class Engine:
                 blocks.append(block)
         return blocks, sent_items
 
-    def build(self, chat_id: int, lang: str, s: dict, today: date, first: bool) -> tuple[list[tuple[str, list[list[dict]] | None]], list[tuple[str, float]]]:
-        """One message per trip with its own buttons, like a conversation."""
+    def build(self, chat_id: int, lang: str, s: dict, today: date, first: bool,
+              now: bool = False) -> tuple[list[tuple[str, list[list[dict]] | None]], list[tuple[str, float]]]:
+        """One message per trip with its own buttons, like a conversation. now:
+        the user asked for a digest right away."""
         t = dg.TX[lang]
         due = self.due_blocks(s, today.isoweekday(), first)
         adults, _, _, ages = party_of(s, "family")
         adults = grown(adults, ages)
-        sections: list[tuple[str, list[Candidate]]] = []
+        sections: list[tuple[str, str, list[Candidate]]] = []
+        self.outcome = {}
         if "weekends" in due:
             if s["budgets"]["solo"]["enabled"]:
-                sections.append((f"{t['weekends']} · {t['solo']}", self.pick(chat_id, s, lang, "solo", today)))
+                sections.append((f"{t['weekends']} · {t['solo']}", "solo", self.pick(chat_id, s, lang, "solo", today, now)))
             if s["budgets"]["family"]["enabled"]:
-                sections.append((f"{t['weekends']} · {t['family']}", self.pick(chat_id, s, lang, "family", today)))
+                sections.append((f"{t['weekends']} · {t['family']}", "family", self.pick(chat_id, s, lang, "family", today, now)))
         if "diamonds" in due:
-            sections.append((t["diamonds"], self.pick(chat_id, s, lang, "diamond", today)))
+            sections.append((t["diamonds"], "diamond", self.pick(chat_id, s, lang, "diamond", today, now)))
         messages: list[tuple[str, list[list[dict]] | None]] = []
         sent_items: list[tuple[str, float]] = []
         sent_before = self.store.last_sent(chat_id)
-        for title, items in sections:
+        for title, mode, items in sections:
+            why = "" if items else self._nothing(chat_id, lang, s, mode, today, now)
+            self.outcome[mode] = (bool(items), bool(why))
+            if why:
+                messages.append((f"<b>━ {dg.e(title)}</b>\n\n{why}",
+                                 [[{"text": WHY[lang]["button"], "web_app": {"url": f"{self.cfg.web_url}?lang={lang}"}}]]))
             for i, c in enumerate(items):
                 name = city_name(c.it.dest, c.it.city, lang)
                 text = dg.item_text(lang, c, name, adults, len(ages), new=f"{c.mode}:{c.it.key}" not in sent_before)
@@ -1080,13 +1154,18 @@ class Engine:
             sent_items += vac_items
         return messages, sent_items
 
-    def send_digest(self, chat_id: int, lang: str, s: dict, today: date, first: bool) -> int:
-        messages, sent_items = self.build(chat_id, lang, s, today, first)
-        if not messages or self._stopped(chat_id, gone=True):
+    def send_digest(self, chat_id: int, lang: str, s: dict, today: date, first: bool, now: bool = False) -> int:
+        self.outcome = {}
+        messages, sent_items = self.build(chat_id, lang, s, today, first, now)
+        if self._stopped(chat_id, gone=True):
+            return 0
+        if not messages:
+            self._note_outcome(chat_id, s, today, now)
             return 0
         t = dg.TX[lang]
         d = today.strftime("%d.%m.%Y")
-        head = f"<b>{dg.e(t['title'].format(d=d))}</b>\n<i>{dg.e(t['head_ryanair' if getattr(self.kiwi, 'refused', False) else 'head'].format(d=d))}</i>"
+        head = "head" if not getattr(self.kiwi, "refused", False) else "head_aviasales" if self.aviasales.on else "head_ryanair"
+        head = f"<b>{dg.e(t['title'].format(d=d))}</b>\n<i>{dg.e(t[head].format(d=d))}</i>"
         foot = t["footer"].format(url=f"{self.cfg.web_url}?lang={lang}")
         if s["profile"]["citizenship"] is None:
             foot = t["no_citizenship"] + "\n" + foot
@@ -1098,7 +1177,38 @@ class Engine:
         if not delivered:
             raise Undelivered
         self.store.mark_sent(chat_id, sent_items)
+        self._note_outcome(chat_id, s, today, now)
         return len(sent_items)
+
+    def _note_outcome(self, chat_id: int, s: dict, today: date, now: bool) -> None:
+        for mode, (found, told) in self.outcome.items():
+            if found:
+                self.store.note_find(chat_id, mode)
+            else:
+                self.store.note_miss(chat_id, mode, settings_mark(s), today.isoformat(), told, count=not now)
+
+    def serve_asked(self, now: datetime | None = None) -> None:
+        """Digests the users asked for right now, all blocks at once. One that
+        comes before the hour of the day's digest stands in for it."""
+        accounts = Users(self.db, self.cfg.max_active_users)
+        for chat_id in accounts.asked():
+            today = (now or datetime.now(TZ)).date()
+            mine = [u for u in self.users() if u[0] == chat_id]
+            if not mine:  # stopped or gone meanwhile
+                accounts.answered(chat_id, 0, run=False)
+                continue
+            _, lang, s = mine[0]
+            items = 0
+            try:
+                self.ensure_searches(mine, today)
+                items = self.send_digest(chat_id, lang, s, today, True, True)
+                if items and not self.store.digest_sent(chat_id, today.isoformat()):
+                    self.store.mark_digest(chat_id, today.isoformat(), items)
+            except Undelivered:
+                log.warning("digest on request not delivered")
+            except Exception:
+                log.exception("digest on request failed")
+            accounts.answered(chat_id, items)
 
     # ------------------------------------------------------------------ loop
     def tick(self, now: datetime | None = None) -> None:
@@ -1112,6 +1222,7 @@ class Engine:
         self.ensure_searches(users, today)
         day = today.isoformat()
         for chat_id, lang, s in users:
+            self.serve_asked()  # nobody who asked waits for everyone's digests
             if now.hour < s["digest"]["hour"] or self.store.digest_sent(chat_id, day):
                 continue
             if self._stopped(chat_id, gone=True):
@@ -1182,7 +1293,9 @@ def main(argv: list[str]) -> None:
     db = Database(cfg.db_path)
     if len(argv) >= 2 and argv[0] == "--dry-run":
         engine = Engine(cfg, db, PrintTelegram())  # type: ignore[arg-type]
-        engine.store.mark_sent = lambda *args: None  # nothing was sent: a trip only printed here must still reach the user
+        # nothing was sent: what is only printed here must still reach the user, and an empty digest is not one of theirs
+        engine.store.mark_sent = lambda *args: None
+        engine._note_outcome = lambda *args: None  # type: ignore[method-assign]
         chat_id = int(argv[1])
         users = [u for u in engine.users() if u[0] == chat_id]
         if not users:
@@ -1201,7 +1314,12 @@ def main(argv: list[str]) -> None:
             engine.store.cleanup()
         except Exception:
             log.exception("tick failed")
-        time.sleep(300)
+        for _ in range(30):  # the next tick in five minutes, a request within ten seconds
+            time.sleep(10)
+            try:
+                engine.serve_asked()
+            except Exception:
+                log.exception("requests failed")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ class Config:
     max_active_users: int
     trust_proxy: bool
     telegram_ipv4: bool
+    travelpayouts_token: str = ""
 
 
 def load() -> Config:
@@ -68,4 +69,5 @@ def load() -> Config:
         max_active_users=_int("MAX_ACTIVE_USERS", 200),
         trust_proxy=os.environ.get("TRUST_PROXY", "1") == "1",
         telegram_ipv4=os.environ.get("TELEGRAM_IPV4", "1") == "1",
+        travelpayouts_token=os.environ.get("TRAVELPAYOUTS_TOKEN", "").strip(),
     )

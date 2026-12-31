@@ -638,7 +638,44 @@ function runSwitch() {
   }, t(me.paused ? 'run_resume' : 'run_stop'));
   return h('div', { class: me.paused ? 'run stopped' : 'run' },
     h('div', { class: 'run-text', role: 'status' }, h('strong', {}, t(me.paused ? 'run_off' : 'run_on')), h('span', {}, t(me.paused ? 'run_off_d' : 'run_on_d'))),
-    button);
+    button,
+    me.paused || me.status !== 'active' ? null : askNow());
+}
+
+// A digest right away, by the settings as they are on the page: unsaved ones
+// are saved first. Once a day, or up to three times while nothing is found.
+let nowTimer = 0;
+function askNow() {
+  const text = h('span', { role: 'status' });
+  const button = h('button', { type: 'button', class: 'btn primary', onclick: ask }, t('now_ask'));
+  const box = h('div', { class: 'run-now' }, h('div', { class: 'run-text' }, h('strong', {}, t('now_title')), text), button);
+  const paint = (problem) => {
+    button.disabled = me.now !== 'ready';
+    text.textContent = problem || t(`now_${me.now}`);
+    clearTimeout(nowTimer);
+    if (me.now === 'pending') nowTimer = setTimeout(check, 15000);
+  };
+  async function check() {
+    if (!me || !box.isConnected) return;
+    const res = await api('GET', '/v1/me');
+    if (!me) return;
+    if (res.ok) me.now = res.data.now;
+    paint();
+  }
+  async function ask() {
+    button.disabled = true;
+    if (isDirty()) {
+      await save();
+      if (!me || isDirty()) { if (me) paint(t('now_unsaved')); return; }
+    }
+    const res = await api('POST', '/v1/now');
+    if (!me) return;
+    if (!res.ok) { paint(errorText(res)); return; }
+    me.now = res.data.now;
+    if (box.isConnected) paint(); else render();  // the page was drawn anew while saving
+  }
+  paint();
+  return box;
 }
 
 const TABS = ['from', 'where', 'budget', 'calendar', 'feeds', 'score', 'digest'];

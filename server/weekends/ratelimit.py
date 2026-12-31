@@ -13,6 +13,7 @@ RULES: dict[str, list[tuple[int, int]]] = {
     "auth_verify": [(10, 60), (40, 3600)],
     "account": [(60, 60), (600, 3600)],
     "save": [(10, 60), (120, 3600)],
+    "now": [(6, 60), (30, 3600)],
     "chat": [(20, 60), (200, 3600)],
     "login_chat": [(5, 600), (20, 86400)],
     "places": [(10, 60), (60, 3600)],  # address search: the public OSM server asks for little traffic

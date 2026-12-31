@@ -193,6 +193,7 @@ footer a:hover { color: var(--text); }
 /* Stop or resume the search, on the first tab */
 .run { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin: 0 0 22px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-soft); }
 .run.stopped { border-color: var(--warn); }
+.run-now { flex: 1 1 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--border); }
 .run-text { flex: 1 1 260px; display: grid; gap: 2px; }
 .run-text span { color: var(--text-soft); font-size: 14px; }
 

@@ -892,7 +892,7 @@ def test_digest_nobody_received_is_tried_again(env):
     client.put("/v1/settings", json={"version": 0, "lang": "ru", "settings": s}, headers={"Authorization": f"Bearer {token}"})
     engine = Engine(app.state.cfg, app.state.db, tg)
     engine.ensure_searches = lambda users, today: None
-    engine.build = lambda chat_id, lang, s, today, first: ([("text", None)], [("solo:k", 40.0)])
+    engine.build = lambda *a: ([("text", None)], [("solo:k", 40.0)])
     sent = tg.send
     tg.send = lambda chat_id, text, buttons=None: None  # Telegram is down
     now = datetime(2026, 11, 11, 20, 0, tzinfo=run.TZ)
@@ -1410,7 +1410,7 @@ def test_a_stopped_search_asks_nothing_and_sends_nothing(env):
     engine = Engine(app.state.cfg, app.state.db, tg)
     asked = []
     engine._search_pair = lambda *a: asked.append(a)
-    engine.build = lambda chat_id, lang, s, today, first: ([("text", None)], [("solo:k", 40.0)])
+    engine.build = lambda *a: ([("text", None)], [("solo:k", 40.0)])
     now = datetime(2026, 11, 11, 10, 0, tzinfo=run.TZ)
     stale = engine.users()
     assert client.post("/v1/pause", json={"paused": True}, headers=head).json() == {"paused": True}
@@ -1433,7 +1433,7 @@ def test_a_resumed_search_waits_for_the_next_hour(env):
     client.put("/v1/settings", json={"version": 0, "lang": "ru", "settings": s}, headers=head)
     engine = Engine(app.state.cfg, app.state.db, tg)
     engine.ensure_searches = lambda users, today: None
-    engine.build = lambda chat_id, lang, s, today, first: ([("text", None)], [("solo:k", 40.0)])
+    engine.build = lambda *a: ([("text", None)], [("solo:k", 40.0)])
     users = app.state.bot.users
     users.set_paused(42, True)
     users.set_paused(42, False, now=datetime(2026, 11, 11, 15, 0, tzinfo=run.TZ))
@@ -1494,3 +1494,218 @@ def test_a_dry_run_leaves_no_trace_of_sending(env, monkeypatch, capsys):
     run.main(["--dry-run", "42"])
     assert "a trip" in capsys.readouterr().out
     assert Engine(app.state.cfg, app.state.db, tg).store.last_sent(42) == {}
+
+
+def account(env, **changes):
+    client, tg, app = env
+    head = {"Authorization": f"Bearer {login(client, app, tg, 42)}"}
+    s = client.get("/v1/me", headers=head).json()["settings"]
+    given = settings(**changes)
+    s.update({k: given[k] for k in {path.split("__")[0] for path in changes}})
+    assert client.put("/v1/settings", json={"version": 0, "lang": "en", "settings": s}, headers=head).status_code == 200
+    return head
+
+
+def flights(engine, *trips):
+    engine.pool["BTS"] = {t.key: t for t in trips}
+    engine.ensure_searches = lambda users, today: None
+
+
+ONLY_WEEKENDS = {"blocks__diamonds__enabled": False, "blocks__wow__enabled": False, "blocks__vacation__enabled": False,
+                 "geography__groups": [], "geography__include": ["IT"]}
+
+
+def test_empty_digests_are_explained_after_three_and_then_once_a_week(env):
+    client, tg, app = env
+    account(env, **ONLY_WEEKENDS, trip__nights_min=7, trip__nights_max=8, budgets__solo={"enabled": True, "budget_eur": 500})
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    start = date(2026, 11, 9)
+    flights(engine, itin("2026-12-11T18:00", "2026-12-13T22:00"))
+    s = engine.users()[0][2]
+    told = []
+    for k in range(11):
+        before = len(tg.sent)
+        engine.send_digest(42, "en", s, start + timedelta(days=k), False)
+        text = "\n".join(m[1] for m in tg.sent[before:])
+        if text:
+            told.append(k)
+    assert told == [2, 9]
+    assert "Empty digests in a row: 10." in text or "Empty digests in a row: 10." in "\n".join(m[1] for m in tg.sent)
+    everything = "\n".join(m[1] for m in tg.sent)
+    assert "A trip of 7 nights or more takes at least 4 workdays, allowed: 1." in everything
+    assert "Allow trips of 2-8 nights. New options: 1." in everything
+    assert "workdays: 2" not in everything  # tried, and it brings nothing
+    button = next(m[2] for m in tg.sent if m[2] and "web_app" in m[2][0][0])[0][0]
+    assert button["text"] == "Open settings" and button["web_app"]["url"].endswith("?lang=en")
+    # other settings, another count
+    s["trip"]["nights_max"] = 9
+    before = len(tg.sent)
+    engine.send_digest(42, "en", s, start + timedelta(days=20), False)
+    assert len(tg.sent) == before
+
+
+def test_the_reason_names_the_price_when_only_the_price_is_wrong(env):
+    client, tg, app = env
+    account(env, **ONLY_WEEKENDS, budgets__solo={"enabled": True, "budget_eur": 60})
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    trip = itin("2026-12-11T18:00", "2026-12-13T22:00", price=95)
+    flights(engine, trip)
+    s = engine.users()[0][2]
+    today = date(2026, 11, 9)
+    assert engine.pick(42, s, "en", "solo", today) == []
+    transfer = 30 if s["budgets"]["include_transfer"] else 0
+    assert f"The budget of 60€ is too low: the cheapest option checked costs {95 + transfer}€ without the stay." in engine._nothing(42, "en", s, "solo", today, True)
+    # flights fit, the stay does not
+    from weekends.engine.hotels import Stay
+    engine.hotels.cheapest = lambda q: Stay(name="H", price=400, rating=8.5, reviews=200, url="u", source="xotelo")
+    s["budgets"]["solo"]["budget_eur"] = 200
+    assert engine.pick(42, s, "en", "solo", today) == []
+    text = engine._nothing(42, "en", s, "solo", today, True)
+    assert f"The budget of 200€ is too low: the cheapest option checked costs {495 + transfer}€." in text and text.count("•") == 1
+    # already sent, and no cheaper since
+    s["budgets"]["solo"]["budget_eur"] = 900
+    engine.store.mark_sent(42, [(f"solo:{trip.key}", 95.0)])
+    assert engine.pick(42, s, "en", "solo", today) == []
+    assert "already sent" in engine._nothing(42, "en", s, "solo", today, True)
+    assert [c.it.key for c in engine.pick(42, s, "en", "solo", today, again=True)] == [trip.key]
+    # nothing flies there at all
+    engine.pool.clear()
+    engine.kiwi.refused = True
+    engine.pick(42, s, "en", "solo", today)
+    text = engine._nothing(42, "en", s, "solo", today, True)
+    assert "No direct flights are visible" in text and "Only Ryanair flights are visible" in text
+    s["geography"]["include"] = []
+    assert "No country is chosen" in engine._nothing(42, "en", s, "solo", today, True)
+
+
+def test_every_reason_exists_in_every_language():
+    from weekends.engine.why import TX
+    fields = lambda text: sorted(set(__import__("re").findall(r"{(\w+)}", text)))  # noqa: E731
+    for lang in ("sk", "en"):
+        assert TX[lang].keys() == TX["ru"].keys()
+        for key, text in TX["ru"].items():
+            assert fields(TX[lang][key]) == fields(text), (lang, key)
+
+
+def test_a_digest_on_request(env):
+    from weekends.engine import run
+    client, tg, app = env
+    head = account(env, **ONLY_WEEKENDS, budgets__solo={"enabled": True, "budget_eur": 900})
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    now = datetime.now(run.TZ)
+    fri = now.date() + timedelta(days=(4 - now.date().weekday()) % 7 + 7)
+    trip = itin(f"{fri}T18:30", f"{fri + timedelta(days=2)}T22:10", price=45)
+    flights(engine, trip)
+    engine.store.mark_sent(42, [(f"solo:{trip.key}", 45.0)])
+    ask = lambda: client.post("/v1/now", headers=head).json()  # noqa: E731
+    assert client.get("/v1/me", headers=head).json()["now"] == "ready"
+    assert ask() == {"result": "asked", "now": "pending"} and ask()["result"] == "pending"
+    before = len(tg.sent)
+    engine.serve_asked()
+    assert "Naples" in "\n".join(m[1] for m in tg.sent[before:])  # sent before, and still an answer to "what is there now"
+    assert engine.store.digest_sent(42, now.date().isoformat())  # stands in for the day's digest
+    assert ask() == {"result": "done", "now": "done"}
+    before = len(tg.sent)
+    engine.serve_asked()
+    assert len(tg.sent) == before
+    assert app.state.bot.users.ask_now(42, now + timedelta(days=1)) == "asked"
+
+
+def test_a_request_that_finds_nothing_can_be_repeated(env):
+    client, tg, app = env
+    head = account(env, **ONLY_WEEKENDS)
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    flights(engine)
+    for _ in range(3):
+        assert client.post("/v1/now", headers=head).json()["result"] == "asked"
+        before = len(tg.sent)
+        engine.serve_asked()
+        assert "There are no suitable trips right now" in "\n".join(m[1] for m in tg.sent[before:])
+    assert client.post("/v1/now", headers=head).json()["result"] == "done"
+    assert not engine._ever_sent(42)
+    assert engine.store.misses(42, "solo", __import__("weekends.engine.run", fromlist=["x"]).settings_mark(engine.users()[0][2]))[0] == 0  # not one of the daily ones
+
+
+def test_a_request_and_the_stop(env):
+    client, tg, app = env
+    head = account(env, **ONLY_WEEKENDS)
+    engine = Engine(app.state.cfg, app.state.db, tg)
+    flights(engine)
+    assert client.post("/v1/now", headers=head).json()["result"] == "asked"
+    client.post("/v1/pause", json={"paused": True}, headers=head)
+    before = len(tg.sent)
+    engine.serve_asked()
+    assert len(tg.sent) == before and app.state.bot.users.asked() == []
+    assert client.post("/v1/now", headers=head).json() == {"result": "stopped", "now": "ready"}
+    from conftest import message, run_update
+    run_update(app, message(42, "/now"))
+    assert "/resume" in tg.sent[-1][1]
+    assert client.post("/v1/now").status_code == 401
+    app.state.bot.users.delete(42)
+    assert app.state.bot.users.ask_now(42) == "missing"
+
+
+def fare(**kw):
+    return {"origin": "VIE", "destination": "PMI", "origin_airport": "VIE", "destination_airport": "PMI", "price": 62, "airline": "W4", "flight_number": "7631",
+            "departure_at": "2027-02-05T18:10:00+01:00", "return_at": "2027-02-07T21:00:00+01:00", "transfers": 0, "return_transfers": 0, "duration": 290,
+            "duration_to": 145, "duration_back": 145, "link": "/search/VIE0502PMI07021?t=x"} | kw
+
+
+def test_an_aviasales_fare_becomes_a_trip():
+    from weekends.engine.aviasales import booking_link, months, parse
+    it = parse(fare())
+    assert (it.origin, it.dest, it.airline, it.price, it.nights) == ("VIE", "PMI", "Wizz Air", 62.0, 2)
+    assert it.arrive == datetime(2027, 2, 5, 20, 35) and it.back == datetime(2027, 2, 7, 23, 25)
+    # another zone: landing by the clock over there, home by the clock here
+    far = parse(fare(destination_airport="AYT", return_at="2027-02-07T21:00:00+03:00", duration_to=170, duration_back=180))
+    assert far.arrive == datetime(2027, 2, 5, 23, 0) and far.back == datetime(2027, 2, 7, 22, 0)
+    assert parse(fare(return_transfers=1)) is None and parse(fare(return_at=None)) is None and parse({}) is None
+    assert it.url == "https://www.aviasales.com/search/VIE0502PMI07021" and booking_link(it, 2, 1).endswith("PMI070221") and booking_link(it, 2, 0, 1).endswith("PMI0702201")
+    assert months(date(2026, 12, 31), date(2027, 2, 1)) == ["2026-12", "2027-01", "2027-02"]
+
+
+def test_other_airlines_come_from_aviasales_while_kiwi_refuses(env):
+    from dataclasses import replace
+
+    import httpx
+
+    from weekends.engine.aviasales import Aviasales
+    client, tg, app = env
+    login(client, app, tg, 42)
+    asked = []
+
+    def answer(request):
+        asked.append(dict(request.url.params))
+        same = request.url.params["departure_at"] == request.url.params["return_at"] == "2027-02"
+        return httpx.Response(200, json={"success": True, "data": [fare(), fare(airline="FR", price=20), fare(destination_airport="ZZZ")] if same else []})
+    engine = Engine(replace(app.state.cfg, **{"travelpayouts_token": "t"}), app.state.db, tg)
+    assert engine.aviasales.on and engine.aviasales.client.headers["X-Access-Token"] == "t" and not Engine(app.state.cfg, app.state.db, tg).aviasales.on
+    engine.aviasales = Aviasales(app.state.db, "t", httpx.Client(transport=httpx.MockTransport(answer)))
+    ask = {"flyFrom": "VIE", "flyTo": "ES", "departureDate": "01/02/2027", "departureDateTo": "20/02/2027", "nights_in_dst_from": 1, "nights_in_dst_to": 4}
+    got = engine._search("ES", **ask)
+    assert [(f.dest, f.price, f.airline, f.country, f.city) for f in got] == [("PMI", 62.0, "Wizz Air", "ES", "Palma")]
+    n = len(asked)
+    assert n and all(q["direct"] == "true" and q["one_way"] == "false" and q["currency"] == "eur" and "destination" not in q for q in asked)
+    assert engine._search("ES", **ask) == got and len(asked) == n  # cached
+    assert engine._search("IT", **{**ask, "flyTo": "IT"}) == [] and len(asked) == n  # one answer serves every country
+    exact = engine._search("ES", flyFrom="VIE", flyTo="PMI", departureDate="05/02/2027", returnDate="07/02/2027", adults=2, children=1)
+    assert [f.price for f in exact] == [186.0] and exact[0].url.endswith("VIE0502PMI070221") and asked[-1]["destination"] == "PMI"
+    assert engine.kiwi.refused and engine._only_ryanair(dg.TX["ru"]) == ""
+    engine.build = lambda *a: ([("text", None)], [])
+    engine.send_digest(42, "en", settings(), date(2026, 11, 11), first=False)
+    assert "found by Aviasales in the last two days" in "\n".join(m[1] for m in tg.sent)
+
+
+def test_aviasales_that_refuses_is_left_alone(env):
+    import httpx
+
+    from weekends.engine.aviasales import Aviasales
+    client, tg, app = env
+    asked = []
+
+    def refuse(request):
+        asked.append(1)
+        return httpx.Response(401, text="Unauthorized")
+    source = Aviasales(app.state.db, "bad", httpx.Client(transport=httpx.MockTransport(refuse)))
+    window = (date(2027, 2, 1), date(2027, 4, 20), date(2027, 2, 2), date(2027, 4, 24), (1, 4))
+    assert source.round_trips("VIE", *window) == [] and len(asked) == 1

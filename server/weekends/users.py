@@ -10,6 +10,7 @@ from .db import Database
 from .models import UserSettings, load_settings
 
 TZ = ZoneInfo("Europe/Bratislava")
+ASKS_A_DAY = 3  # digests on request: one that found something, or this many that did not
 
 
 class VersionConflict(Exception):
@@ -39,6 +40,7 @@ class Users:
             "status": row["status"],
             "waitlist_position": position,
             "paused": bool(row["paused"]),
+            "now": self.ask_state(chat_id),
             "lang": row["lang"],
             "version": row["version"],
             "configured": bool(row["settings"]),
@@ -94,6 +96,47 @@ class Users:
                 (int(paused), int(time.time()), chat_id),
             )
             return cur.rowcount == 1
+
+    # a digest on request: the page or the bot asks, the engine answers
+    def ask_state(self, chat_id: int, now: datetime | None = None) -> str:
+        """ready, pending (asked, not answered yet) or done (used up for today)."""
+        day = (now or datetime.now(TZ)).date().isoformat()
+        with self.db.tx() as con:
+            row = con.execute("SELECT * FROM asks WHERE chat_id = ?", (chat_id,)).fetchone()
+        if row is None:
+            return "ready"
+        if row["pending"]:
+            return "pending"
+        return "done" if row["day"] == day and (row["found"] or row["runs"] >= ASKS_A_DAY) else "ready"
+
+    def ask_now(self, chat_id: int, now: datetime | None = None) -> str:
+        """Asks for a digest right away: asked, or why not (missing settings,
+        waitlist, stopped, pending, done)."""
+        user = self.get(chat_id)
+        if user is None or not user["configured"]:
+            return "missing"
+        if user["status"] != "active":
+            return "waitlist"
+        if user["paused"]:
+            return "stopped"
+        state = self.ask_state(chat_id, now)
+        if state != "ready":
+            return state
+        day = (now or datetime.now(TZ)).date().isoformat()
+        with self.db.tx() as con:
+            con.execute("INSERT INTO asks VALUES (?, ?, 0, 0, 1) ON CONFLICT (chat_id) DO UPDATE SET pending = 1,"
+                        " runs = CASE WHEN day = excluded.day THEN runs ELSE 0 END, found = 0, day = excluded.day", (chat_id, day))
+        return "asked"
+
+    def asked(self) -> list[int]:
+        with self.db.tx() as con:
+            return [r["chat_id"] for r in con.execute("SELECT chat_id FROM asks WHERE pending = 1 ORDER BY rowid")]
+
+    def answered(self, chat_id: int, found: int, run: bool = True) -> None:
+        """The request is dealt with. Without a run (the search was stopped
+        meanwhile) it does not count."""
+        with self.db.tx() as con:
+            con.execute("UPDATE asks SET pending = 0, runs = runs + ?, found = ? WHERE chat_id = ?", (int(run), found, chat_id))
 
     def set_lang(self, chat_id: int, lang: str) -> None:
         with self.db.tx() as con:

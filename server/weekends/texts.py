@@ -22,6 +22,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "slow_down": "Слишком много запросов. Попробуйте через несколько минут.",
         "paused": "Подбор остановлен: ничего не ищу и не пишу. Возобновить: /resume",
         "resumed": "Подбор возобновлён: следующая подборка придёт по расписанию.",
+        "now_asked": "Ищу поездки по вашим настройкам. Подборка придёт сюда через несколько минут.",
+        "now_pending": "Уже ищу: подборка скоро придёт.",
+        "now_done": "На сегодня всё. Следующая подборка придёт по расписанию, а подобрать вне очереди можно завтра.",
+        "now_stopped": "Подбор остановлен. Сначала возобновите его: /resume",
+        "now_missing": "Сначала войдите на сайт и сохраните настройки.",
+        "now_waitlist": "Ваш аккаунт пока в очереди. Напишу, когда место освободится.",
         "no_account": "Сначала войдите на сайт и сохраните настройки.",
         "logout_all": "Вы вышли на всех устройствах ({n}).",
         "delete_ask": "Удалить аккаунт и все настройки без возможности восстановления?",
@@ -30,7 +36,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "deleted": "Аккаунт и настройки удалены. Чтобы вернуться, просто войдите на сайт снова.",
         "kept": "Ничего не удалено.",
         "help": (
-            "/settings: открыть настройки\n/pause: остановить подбор\n/resume: возобновить подбор\n"
+            "/settings: открыть настройки\n/now: подобрать сейчас\n/pause: остановить подбор\n/resume: возобновить подбор\n"
             "/logout_all: выйти на всех устройствах\n/delete: удалить аккаунт\n/language: язык"
         ),
         "promoted": "Место освободилось: ваш аккаунт WE Weekends активен, рассылка начнётся по вашим настройкам.",
@@ -63,6 +69,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "slow_down": "Príliš veľa požiadaviek. Skúste to o pár minút.",
         "paused": "Vyhľadávanie je zastavené: nič nehľadám a nepíšem. Obnoviť: /resume",
         "resumed": "Vyhľadávanie je obnovené: ďalší výber príde podľa rozvrhu.",
+        "now_asked": "Hľadám cesty podľa vašich nastavení. Výber príde sem o niekoľko minút.",
+        "now_pending": "Už hľadám: výber čoskoro príde.",
+        "now_done": "Na dnes je to všetko. Ďalší výber príde podľa rozvrhu, mimo poradia sa dá hľadať zajtra.",
+        "now_stopped": "Vyhľadávanie je zastavené. Najprv ho obnovte: /resume",
+        "now_missing": "Najprv sa prihláste na stránke a uložte nastavenia.",
+        "now_waitlist": "Váš účet je zatiaľ v poradí. Napíšem, keď sa uvoľní miesto.",
         "no_account": "Najprv sa prihláste na stránke a uložte nastavenia.",
         "logout_all": "Odhlásili ste sa na všetkých zariadeniach ({n}).",
         "delete_ask": "Natrvalo vymazať účet a všetky nastavenia?",
@@ -71,7 +83,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "deleted": "Účet a nastavenia sú vymazané. Ak sa chcete vrátiť, stačí sa znova prihlásiť na stránke.",
         "kept": "Nič sa nevymazalo.",
         "help": (
-            "/settings: otvoriť nastavenia\n/pause: zastaviť vyhľadávanie\n/resume: obnoviť vyhľadávanie\n"
+            "/settings: otvoriť nastavenia\n/now: vyhľadať teraz\n/pause: zastaviť vyhľadávanie\n/resume: obnoviť vyhľadávanie\n"
             "/logout_all: odhlásiť všade\n/delete: vymazať účet\n/language: jazyk"
         ),
         "promoted": "Uvoľnilo sa miesto: váš účet WE Weekends je aktívny, posielanie začne podľa vašich nastavení.",
@@ -104,6 +116,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "slow_down": "Too many requests. Please try again in a few minutes.",
         "paused": "The search is stopped: nothing is searched or sent. Resume: /resume",
         "resumed": "The search is on again: the next digest comes on schedule.",
+        "now_asked": "Looking for trips by your settings. The digest will come here in a few minutes.",
+        "now_pending": "Already looking: the digest is on its way.",
+        "now_done": "That is all for today. The next digest comes on schedule, and you can ask for an extra one tomorrow.",
+        "now_stopped": "The search is stopped. Resume it first: /resume",
+        "now_missing": "Sign in on the website and save your settings first.",
+        "now_waitlist": "Your account is still on the waiting list. You will get a message when a place opens up.",
         "no_account": "Sign in on the website and save your settings first.",
         "logout_all": "You are signed out on all devices ({n}).",
         "delete_ask": "Delete your account and all settings permanently?",
@@ -112,7 +130,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "deleted": "Your account and settings are deleted. To come back, just sign in on the website again.",
         "kept": "Nothing was deleted.",
         "help": (
-            "/settings: open settings\n/pause: stop the search\n/resume: resume the search\n"
+            "/settings: open settings\n/now: search now\n/pause: stop the search\n/resume: resume the search\n"
             "/logout_all: sign out everywhere\n/delete: delete account\n/language: language"
         ),
         "promoted": "A place opened up: your WE Weekends account is active and messages will start according to your settings.",
@@ -129,9 +147,9 @@ TEXTS: dict[str, dict[str, str]] = {
 }
 
 COMMANDS = {
-    "ru": [("settings", "Настройки"), ("pause", "Остановить подбор"), ("resume", "Возобновить подбор"), ("logout_all", "Выйти везде"), ("delete", "Удалить аккаунт"), ("language", "Язык"), ("help", "Помощь")],
-    "sk": [("settings", "Nastavenia"), ("pause", "Zastaviť vyhľadávanie"), ("resume", "Obnoviť vyhľadávanie"), ("logout_all", "Odhlásiť všade"), ("delete", "Vymazať účet"), ("language", "Jazyk"), ("help", "Pomoc")],
-    "en": [("settings", "Settings"), ("pause", "Stop the search"), ("resume", "Resume the search"), ("logout_all", "Sign out everywhere"), ("delete", "Delete account"), ("language", "Language"), ("help", "Help")],
+    "ru": [("settings", "Настройки"), ("now", "Подобрать сейчас"), ("pause", "Остановить подбор"), ("resume", "Возобновить подбор"), ("logout_all", "Выйти везде"), ("delete", "Удалить аккаунт"), ("language", "Язык"), ("help", "Помощь")],
+    "sk": [("settings", "Nastavenia"), ("now", "Vyhľadať teraz"), ("pause", "Zastaviť vyhľadávanie"), ("resume", "Obnoviť vyhľadávanie"), ("logout_all", "Odhlásiť všade"), ("delete", "Vymazať účet"), ("language", "Jazyk"), ("help", "Pomoc")],
+    "en": [("settings", "Settings"), ("now", "Search now"), ("pause", "Stop the search"), ("resume", "Resume the search"), ("logout_all", "Sign out everywhere"), ("delete", "Delete account"), ("language", "Language"), ("help", "Help")],
 }
 
 

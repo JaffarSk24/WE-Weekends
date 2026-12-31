@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS digests (
     PRIMARY KEY (chat_id, day));
 CREATE TABLE IF NOT EXISTS buttons (
     id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, aspect TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS misses (
+    chat_id INTEGER NOT NULL REFERENCES users (chat_id) ON DELETE CASCADE, mode TEXT NOT NULL, settings TEXT NOT NULL,
+    n INTEGER NOT NULL, since TEXT NOT NULL, told TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (chat_id, mode));
 CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
 """
 
@@ -118,6 +122,25 @@ class Store:
     def mark_digest(self, chat_id: int, day: str, items: int) -> None:
         with self.db.tx() as con:
             con.execute("INSERT OR REPLACE INTO digests VALUES (?, ?, ?, ?)", (chat_id, day, int(time.time()), items))
+
+    # digests in a row that found nothing of one kind (solo, family, diamond)
+    def misses(self, chat_id: int, mode: str, settings: str) -> tuple[int, str, str]:
+        """(how many, since which day, the day the user was last told). Changed
+        settings start the count again."""
+        with self.db.tx() as con:
+            row = con.execute("SELECT * FROM misses WHERE chat_id = ? AND mode = ?", (chat_id, mode)).fetchone()
+        return (row["n"], row["since"], row["told"]) if row and row["settings"] == settings else (0, "", "")
+
+    def note_miss(self, chat_id: int, mode: str, settings: str, day: str, told: bool, count: bool = True) -> None:
+        n, since, last = self.misses(chat_id, mode, settings)
+        with self.db.tx() as con:
+            if con.execute("SELECT 1 FROM users WHERE chat_id = ?", (chat_id,)).fetchone():  # not deleted meanwhile
+                con.execute("INSERT OR REPLACE INTO misses VALUES (?, ?, ?, ?, ?, ?)",
+                            (chat_id, mode, settings, n + int(count), since or day, day if told else last))
+
+    def note_find(self, chat_id: int, mode: str) -> None:
+        with self.db.tx() as con:
+            con.execute("DELETE FROM misses WHERE chat_id = ? AND mode = ?", (chat_id, mode))
 
     def cleanup(self) -> None:
         now = int(time.time())

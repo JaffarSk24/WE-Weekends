@@ -196,6 +196,16 @@ def create_app(cfg: config_module.Config | None = None, telegram: Telegram | Non
         users.set_paused(session.chat_id, body.paused)
         return {"paused": body.paused}
 
+    @app.post("/v1/now")
+    def now(request: Request):
+        """A digest right away instead of waiting for its hour."""
+        session = require_session(request)
+        if isinstance(session, JSONResponse):
+            return session
+        if not limiter.allow("now", str(session.chat_id)):
+            return error(429, "rate_limited")
+        return {"result": users.ask_now(session.chat_id), "now": users.ask_state(session.chat_id)}
+
     road = Road(db)
     tracked = Tracked(db, locate=Locator(db, Stayforlong(db), road))
     pending: set[tuple[str, str]] = set()

@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS logins (
     created_at  INTEGER NOT NULL,
     expires_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS asks (
+    chat_id     INTEGER PRIMARY KEY REFERENCES users (chat_id) ON DELETE CASCADE,
+    day         TEXT    NOT NULL,
+    runs        INTEGER NOT NULL DEFAULT 0,
+    found       INTEGER NOT NULL DEFAULT 0,
+    pending     INTEGER NOT NULL DEFAULT 0
+);
 """
 
 

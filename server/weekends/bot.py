@@ -83,6 +83,9 @@ class Bot:
             ok = self.users.set_paused(chat_id, command == "pause")
             self.tg.send(chat_id, t(lang, ("paused" if command == "pause" else "resumed") if ok else "no_account"))
             return
+        if command == "now":
+            self.tg.send(chat_id, t(lang, "now_" + self.users.ask_now(chat_id)))
+            return
         if command == "logout_all":
             n = self.auth.logout_all(chat_id)
             self.tg.send(chat_id, t(lang, "logout_all", n=n))
