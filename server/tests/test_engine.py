@@ -1664,19 +1664,21 @@ def test_an_aviasales_fare_becomes_a_trip():
     assert months(date(2026, 12, 31), date(2027, 2, 1)) == ["2026-12", "2027-01", "2027-02"]
 
 
-def test_other_airlines_come_from_aviasales_while_kiwi_refuses(env):
+def test_other_airlines_come_from_aviasales_while_kiwi_refuses(env, monkeypatch):
     from dataclasses import replace
 
     import httpx
 
+    from weekends.engine import aviasales
     from weekends.engine.aviasales import Aviasales
+    monkeypatch.setattr(aviasales, "PAUSE", 0)
     client, tg, app = env
     login(client, app, tg, 42)
     asked = []
 
     def answer(request):
         asked.append(dict(request.url.params))
-        same = request.url.params["departure_at"] == request.url.params["return_at"] == "2027-02"
+        same = (request.url.params["departure_at"], request.url.params["return_at"]) == ("2027-02-05", "2027-02-07")
         return httpx.Response(200, json={"success": True, "data": [fare(), fare(airline="FR", price=20), fare(destination_airport="ZZZ")] if same else []})
     engine = Engine(replace(app.state.cfg, **{"travelpayouts_token": "t"}), app.state.db, tg)
     assert engine.aviasales.on and engine.aviasales.client.headers["X-Access-Token"] == "t" and not Engine(app.state.cfg, app.state.db, tg).aviasales.on
@@ -1688,12 +1690,46 @@ def test_other_airlines_come_from_aviasales_while_kiwi_refuses(env):
     assert n and all(q["direct"] == "true" and q["one_way"] == "false" and q["currency"] == "eur" and "destination" not in q for q in asked)
     assert engine._search("ES", **ask) == got and len(asked) == n  # cached
     assert engine._search("IT", **{**ask, "flyTo": "IT"}) == [] and len(asked) == n  # one answer serves every country
+    asked.clear()
+    assert len(engine._search("ES", **ask, fly_days="4,5,6", ret_fly_days="0,1")) == 1 and not asked  # the same days, already known
     exact = engine._search("ES", flyFrom="VIE", flyTo="PMI", departureDate="05/02/2027", returnDate="07/02/2027", adults=2, children=1)
     assert [f.price for f in exact] == [186.0] and exact[0].url.endswith("VIE0502PMI070221") and asked[-1]["destination"] == "PMI"
     assert engine.kiwi.refused and engine._only_ryanair(dg.TX["ru"]) == ""
     engine.build = lambda *a: ([("text", None)], [])
     engine.send_digest(42, "en", settings(), date(2026, 11, 11), first=False)
     assert "found by Aviasales in the last two days" in "\n".join(m[1] for m in tg.sent)
+
+
+def test_aviasales_is_asked_by_days_or_by_months():
+    from weekends.engine.aviasales import PAIRS, Aviasales, parse
+    ask = Aviasales._questions
+    weekend = ask(date(2027, 2, 1), date(2027, 2, 14), date(2027, 2, 2), date(2027, 2, 18), (1, 4), {3, 4, 5}, {6, 0})
+    assert len(weekend) == 12 and weekend[0] == ("2027-02-04", "2027-02-07") and weekend[-1] == ("2027-02-13", "2027-02-15")
+    assert ask(date(2027, 2, 5), date(2027, 2, 5), date(2027, 2, 7), date(2027, 2, 7), None, None, None) == [("2027-02-05", "2027-02-07")]
+    long = ask(date(2027, 1, 1), date(2027, 6, 29), date(2027, 1, 2), date(2027, 7, 6), (1, 7), None, None)
+    assert len(long) < PAIRS and long[:2] == [("2027-01", "2027-01"), ("2027-01", "2027-02")]
+    # the airline back is named by the link; Malta Air is Ryanair
+    mixed = parse(fare(link="/search/x?t=FR18018606001801866900000105VIENAP&z=1"))
+    assert mixed.airlines == "Wizz Air / Ryanair" and parse(fare(airline="MW")).airlines == "Ryanair"
+
+
+def test_ryanair_inside_aviasales_is_skipped_and_an_outage_pauses(env):
+    import httpx
+
+    from weekends.engine.aviasales import Aviasales
+    _, _, app = env
+    link = "/search/x?t=FR18018606001801866900000105VIENAP"
+    rows = [fare(airline="MW", link=link), fare(airline="FR", link=link, destination_airport="NAP"), fare(link=link, destination_airport="BCN")]
+    day = (date(2027, 2, 5), date(2027, 2, 5), date(2027, 2, 7), date(2027, 2, 7))
+    source = Aviasales(app.state.db, "t", httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"data": rows}))))
+    assert [f.dest for f in source.round_trips("VIE", *day)] == ["BCN"]
+    asked = []
+
+    def down(request):
+        asked.append(1)
+        raise httpx.ConnectTimeout("down")
+    source = Aviasales(app.state.db, "t", httpx.Client(transport=httpx.MockTransport(down)))
+    assert source.round_trips("BTS", date(2027, 2, 1), date(2027, 2, 20), date(2027, 2, 2), date(2027, 2, 24), (1, 4)) == [] and len(asked) == 3
 
 
 def test_aviasales_that_refuses_is_left_alone(env):

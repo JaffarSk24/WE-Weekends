@@ -336,7 +336,9 @@ class Engine:
             start += step
             if len(found) > 400 or (start - out_from).days > 190:
                 break
-        ours = self.aviasales.round_trips(origin, out_from, out_to, back_from, back_to, nights, dest) if hasattr(self, "aviasales") else []
+        weekdays = lambda key: {(int(x) - 1) % 7 for x in str(args[key]).split(",")} if args.get(key) else None  # noqa: E731  Kiwi's Sunday is 0
+        ours = self.aviasales.round_trips(origin, out_from, out_to, back_from, back_to, nights, dest,
+                                          weekdays("fly_days"), weekdays("ret_fly_days")) if hasattr(self, "aviasales") else []
         for it in ours:
             place = destinations().get(it.dest)
             if place:
